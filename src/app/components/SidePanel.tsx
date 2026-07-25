@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Upload, Download, Link } from 'lucide-react';
+import { Upload, Download, Link, ChevronDown, Lock } from 'lucide-react';
 import openmanderIcon from '/openmander-icon.svg';
 import { CustomSelect } from './CustomSelect';
 
@@ -111,6 +111,12 @@ export function SidePanel(props: SidePanelProps) {
   const [pendingState, setPendingState] = useState('illinois');
   const [pendingDistrictsRaw, setPendingDistrictsRaw] = useState(String(STATE_CONFIGS['illinois']?.districts ?? numDistricts));
   const [deviationMode, setDeviationMode] = useState<'percent' | 'absolute'>('percent');
+  const [expandedSteps, setExpandedSteps] = useState<('initialize' | 'optimize' | 'finalize')[]>(['initialize']);
+  const [stepAlgorithms, setStepAlgorithms] = useState<Record<string, string>>({
+    initialize: 'random-initialization',
+    optimize: 'anneal',
+    finalize: 'pop-balance',
+  });
   const shiftHeldOnSpinner = useRef(false);
 
   type LogEntry = { level: 'log' | 'warn' | 'error'; message: string; time: string };
@@ -121,6 +127,14 @@ export function SidePanel(props: SidePanelProps) {
   useEffect(() => {
     activeTabRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
   }, [activeTab]);
+
+  // When a map is loaded (districts have population), default to the optimize accordion
+  useEffect(() => {
+    const hasMap = districtStats?.some(d => d.population > 0) ?? false;
+    if (hasMap) {
+      setExpandedSteps(['optimize']);
+    }
+  }, [districtStats]);
 
   useEffect(() => {
     setConsoleLogs([]);
@@ -194,7 +208,7 @@ export function SidePanel(props: SidePanelProps) {
         ))}
       </div>
 
-      <div className="flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+      <div className="flex-1 overflow-y-auto">
         {activeTab === 'districts' && (
           <>
             {!districtStats || districtStats.length === 0 ? (
@@ -330,7 +344,7 @@ export function SidePanel(props: SidePanelProps) {
             )}
           </>
         )}
-        <div className={`p-6 space-y-6 ${activeTab === 'districts' ? 'hidden' : ''}`}>
+        <div className={`${activeTab === 'automation' ? '' : 'p-6'} space-y-6 ${activeTab === 'districts' ? 'hidden' : ''}`}>
           {activeTab === 'summary' && (
             <>
               <div className="flex gap-3">
@@ -527,176 +541,248 @@ export function SidePanel(props: SidePanelProps) {
             </>
           )}
 
-          {activeTab === 'automation' && (
-            <div className="space-y-4">
-              <div>
-                <Label htmlFor="algorithm-select">Algorithm</Label>
-                <select
-                  id="algorithm-select"
-                  value={algorithm}
-                  onChange={(e) => onAlgorithmChange(e.target.value as 'random-initialization' | 'minimize-county-splits' | 'pop-balance' | 'anneal' | 'equalize-exact' | 'debug-equalization-graph')}
-                  className="mt-2 flex h-10 w-full items-center justify-between gap-2 rounded-md border-2 border-input bg-background px-3 py-2 text-sm shadow-sm outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/20 transition-colors"
-                >
-                  <option value="random-initialization">Random initialization</option>
-                  <option value="minimize-county-splits">Minimize county splits</option>
-                  <option value="pop-balance">Population balance</option>
-                  <option value="anneal">Simulated annealing</option>
-                  <option value="shortest-splitline" disabled>Shortest Splitline</option>
-                  <option value="compact-districts" disabled>Compact Districts</option>
-                  <option value="population-equality" disabled>Population Equality</option>
-                  <option value="equalize-exact">Exact equalization</option>
-                  <option value="debug-equalization-graph">Debug: Equalization Graph</option>
-                </select>
-              </div>
+          {activeTab === 'automation' && (() => {
+            const INIT_ALGORITHMS = [
+              { value: 'random-initialization', label: 'Random initialization' },
+              { value: 'minimize-county-splits', label: 'Minimize county splits' },
+            ] as const;
+            const OPTIMIZE_ALGORITHMS = [
+              { value: 'anneal', label: 'Simulated annealing' },
+              { value: 'shortest-splitline', label: 'Shortest Splitline', disabled: true },
+              { value: 'compact-districts', label: 'Compact Districts', disabled: true },
+            ] as const;
+            const FINALIZE_ALGORITHMS = [
+              { value: 'pop-balance', label: 'Population balance' },
+              { value: 'equalize-exact', label: 'Exact equalization' },
+              { value: 'debug-equalization-graph', label: 'Debug: Equalization Graph' },
+            ] as const;
 
-              {algorithm === 'random-initialization' && (
-                <div className="text-sm text-muted-foreground">
-                  No parameters for this method.
-                </div>
-              )}
+            type StepKey = 'initialize' | 'optimize' | 'finalize';
+            const steps: { key: StepKey; label: string; color: string; borderColor: string; algorithms: readonly { value: string; label: string; disabled?: boolean }[] }[] = [
+              { key: 'initialize', label: 'Initialize', color: 'bg-blue-50 dark:bg-blue-950/40', borderColor: 'border-blue-300 dark:border-blue-700', algorithms: INIT_ALGORITHMS },
+              { key: 'optimize', label: 'Optimize', color: 'bg-emerald-50 dark:bg-emerald-950/40', borderColor: 'border-emerald-300 dark:border-emerald-700', algorithms: OPTIMIZE_ALGORITHMS },
+              { key: 'finalize', label: 'Finalize', color: 'bg-amber-50 dark:bg-amber-950/40', borderColor: 'border-amber-300 dark:border-amber-700', algorithms: FINALIZE_ALGORITHMS },
+            ];
 
-              {algorithm === 'minimize-county-splits' && (
-                <div className="text-sm text-muted-foreground">
-                  Builds a random spanning tree weighted to prefer intra-county edges, then cuts it into districts sized by population. No parameters.
-                </div>
-              )}
+            return (
+              <div className="space-y-0">
+                {steps.map((step) => {
+                  const isExpanded = expandedSteps.includes(step.key);
+                  const selectedAlg = stepAlgorithms[step.key] ?? step.algorithms.filter(a => !a.disabled)[0]?.value ?? '';
+                  const hasMap = districtStats?.some(d => d.population > 0) ?? false;
+                  const isLocked = !hasMap && step.key !== 'initialize';
 
-              {algorithm === 'pop-balance' && (
-                <>
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <Label>Population tolerance</Label>
-                      <span className="text-sm text-muted-foreground">
-                        {+(popTolerance * 100).toPrecision(2)}%
-                      </span>
+                  return (
+                    <div key={step.key} className={`border-l-4 ${step.borderColor}`}>
+                      <button
+                        className={`w-full flex items-center justify-between px-4 py-3 text-base font-semibold transition-colors ${step.color} ${isLocked ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-80'}`}
+                        onClick={() => {
+                          if (isLocked) return;
+                          setExpandedSteps(prev =>
+                            prev.includes(step.key)
+                              ? prev.filter(k => k !== step.key)
+                              : [step.key]
+                          );
+                        }}
+                      >
+                        <span>{step.label}</span>
+                        {isLocked ? (
+                          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>No district map in memory</span>
+                            <Lock className="w-3.5 h-3.5" />
+                          </span>
+                        ) : (
+                          <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${isExpanded ? '' : '-rotate-90'}`} />
+                        )}
+                      </button>
+
+                      <div
+                        className="grid transition-[grid-template-rows] duration-300 ease-in-out"
+                        style={{ gridTemplateRows: isExpanded && !isLocked ? '1fr' : '0fr' }}
+                      >
+                        <div className="overflow-hidden">
+                          <div className={`px-4 pb-4 pt-3 space-y-4 ${step.color}`}>
+                          <div>
+                            <Label>Algorithm</Label>
+                            <select
+                              value={selectedAlg}
+                              onChange={(e) => {
+                                setStepAlgorithms(prev => ({ ...prev, [step.key]: e.target.value }));
+                                onAlgorithmChange(e.target.value as typeof algorithm);
+                              }}
+                              className="mt-2 flex h-10 w-full items-center justify-between gap-2 rounded-md border-2 border-input bg-background px-3 py-2 text-sm shadow-sm outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/20 transition-colors"
+                            >
+                              {step.algorithms.map(a => (
+                                <option key={a.value} value={a.value} disabled={a.disabled}>
+                                  {a.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {/* Descriptions & hyperparameters */}
+                          {selectedAlg === 'random-initialization' && (
+                            <div className="text-sm text-muted-foreground">
+                              Assigns each unit to a random district. No parameters.
+                            </div>
+                          )}
+                          {selectedAlg === 'minimize-county-splits' && (
+                            <div className="text-sm text-muted-foreground">
+                              Builds a random spanning tree weighted to prefer intra-county edges, then cuts it into districts sized by population. No parameters.
+                            </div>
+                          )}
+                          {selectedAlg === 'anneal' && (
+                            <>
+                              <div>
+                                <Label className="mb-2 block">Objectives</Label>
+                                {[
+                                  { key: 'population',  label: 'Population equality' },
+                                  { key: 'compactness', label: 'Compactness (Polsby-Popper)' },
+                                  { key: 'competitive', label: 'Competitiveness' },
+                                ].map(({ key, label }) => (
+                                  <label key={key} className="flex items-center gap-2 text-sm py-1 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={annealObjectives.includes(key)}
+                                      onChange={(e) => {
+                                        if (e.target.checked) {
+                                          onAnnealObjectivesChange([...annealObjectives, key]);
+                                        } else {
+                                          onAnnealObjectivesChange(annealObjectives.filter(o => o !== key));
+                                        }
+                                      }}
+                                    />
+                                    {label}
+                                  </label>
+                                ))}
+                              </div>
+                              <div>
+                                <div className="flex items-center justify-between mb-2">
+                                  <Label>Iterations</Label>
+                                  <span className="text-sm text-muted-foreground">
+                                    {Math.round(annealIterations).toLocaleString()}
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  step={1}
+                                  value={valueToLogSlider(annealIterations, 10_000, 2_000_000)}
+                                  onChange={(e) => {
+                                    const t = Number(e.target.value);
+                                    onAnnealIterationsChange(Math.round(logSliderToValue(t, 10_000, 2_000_000)));
+                                  }}
+                                  className="w-full h-2 bg-muted rounded-lg cursor-pointer accent-primary"
+                                />
+                              </div>
+                            </>
+                          )}
+                          {selectedAlg === 'pop-balance' && (
+                            <>
+                              <div>
+                                <div className="flex items-center justify-between mb-2">
+                                  <Label>Population tolerance</Label>
+                                  <span className="text-sm text-muted-foreground">
+                                    {+(popTolerance * 100).toPrecision(2)}%
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  step={1}
+                                  value={valueToLogSlider(popTolerance, 1e-6, 1)}
+                                  onChange={(e) => {
+                                    const t = Number(e.target.value);
+                                    onPopToleranceChange(logSliderToValue(t, 1e-6, 1));
+                                  }}
+                                  className="w-full h-2 bg-muted rounded-lg cursor-pointer accent-primary"
+                                />
+                              </div>
+                              <div>
+                                <div className="flex items-center justify-between mb-2">
+                                  <Label>Iterations</Label>
+                                  <span className="text-sm text-muted-foreground">
+                                    {Math.round(popIterations).toLocaleString()}
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  step={1}
+                                  value={valueToLogSlider(popIterations, 1, 10000)}
+                                  onChange={(e) => {
+                                    const t = Number(e.target.value);
+                                    onPopIterationsChange(
+                                      Math.round(logSliderToValue(t, 1, 10000))
+                                    );
+                                  }}
+                                  className="w-full h-2 bg-muted rounded-lg cursor-pointer accent-primary"
+                                />
+                              </div>
+                            </>
+                          )}
+                          {selectedAlg === 'equalize-exact' && (
+                            <div className="text-sm text-muted-foreground">
+                              Moves units between districts to achieve exact population equality. No parameters.
+                            </div>
+                          )}
+                          {selectedAlg === 'debug-equalization-graph' && (
+                            <div className="text-sm text-muted-foreground">
+                              Debug tool for visualizing the equalization graph. No parameters.
+                            </div>
+                          )}
+
+                          <Button
+                            className="w-full"
+                            disabled={automationRunning || !workerReady || (selectedAlg === 'anneal' && annealObjectives.length === 0)}
+                            onClick={() => {
+                              onAlgorithmChange(selectedAlg as typeof algorithm);
+                              onRunAutomation();
+                            }}
+                          >
+                            {automationRunning ? 'Running...' : step.key === 'optimize' ? 'Optimize' : 'Run'}
+                          </Button>
+                        </div>
+                        </div>
+                      </div>
                     </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={valueToLogSlider(popTolerance, 1e-6, 1)}
-                      onChange={(e) => {
-                        const t = Number(e.target.value);
-                        onPopToleranceChange(logSliderToValue(t, 1e-6, 1));
-                      }}
-                      className="w-full h-2 bg-muted rounded-lg cursor-pointer accent-primary"
-                    />
-                  </div>
+                  );
+                })}
 
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <Label>Iterations</Label>
-                      <span className="text-sm text-muted-foreground">
-                        {Math.round(popIterations).toLocaleString()}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={valueToLogSlider(popIterations, 1, 10000)}
-                      onChange={(e) => {
-                        const t = Number(e.target.value);
-                        onPopIterationsChange(
-                          Math.round(logSliderToValue(t, 1, 10000))
-                        );
-                      }}
-                      className="w-full h-2 bg-muted rounded-lg cursor-pointer accent-primary"
-                    />
+                {/* Shared console */}
+                <div className="px-4 pt-4 pb-2">
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-sm font-medium">Console</h3>
+                    <button
+                      className="text-xs text-muted-foreground hover:text-foreground transition-colors"
+                      onClick={() => setConsoleLogs([])}
+                    >
+                      Clear
+                    </button>
                   </div>
-                </>
-              )}
-
-              {algorithm === 'anneal' && (
-                <>
-                  <div>
-                    <Label className="mb-2 block">Objectives</Label>
-                    {[
-                      { key: 'population',  label: 'Population equality' },
-                      { key: 'compactness', label: 'Compactness (Polsby-Popper)' },
-                      { key: 'competitive', label: 'Competitiveness' },
-                    ].map(({ key, label }) => (
-                      <label key={key} className="flex items-center gap-2 text-sm py-1 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={annealObjectives.includes(key)}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              onAnnealObjectivesChange([...annealObjectives, key]);
-                            } else {
-                              onAnnealObjectivesChange(annealObjectives.filter(o => o !== key));
-                            }
-                          }}
-                        />
-                        {label}
-                      </label>
+                  <div className="h-48 overflow-y-auto rounded-md border bg-muted/40 p-2 font-mono text-xs space-y-0.5">
+                    {consoleLogs.length === 0 && (
+                      <div className="text-muted-foreground italic">No messages yet.</div>
+                    )}
+                    {consoleLogs.map((entry, i) => (
+                      <div key={i} className={
+                        entry.level === 'error' ? 'text-red-600' :
+                        entry.level === 'warn'  ? 'text-yellow-600' :
+                        'text-foreground'
+                      }>
+                        <span className="text-muted-foreground">{entry.time} </span>
+                        {entry.message}
+                      </div>
                     ))}
+                    <div ref={logEndRef} />
                   </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <Label>Iterations</Label>
-                      <span className="text-sm text-muted-foreground">
-                        {Math.round(annealIterations).toLocaleString()}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={valueToLogSlider(annealIterations, 10_000, 2_000_000)}
-                      onChange={(e) => {
-                        const t = Number(e.target.value);
-                        onAnnealIterationsChange(Math.round(logSliderToValue(t, 10_000, 2_000_000)));
-                      }}
-                      className="w-full h-2 bg-muted rounded-lg cursor-pointer accent-primary"
-                    />
-                  </div>
-                </>
-              )}
-
-              <div className="flex gap-2 pt-2">
-                <Button
-                  className="flex-1"
-                  disabled={automationRunning || !workerReady || (algorithm === 'anneal' && annealObjectives.length === 0)}
-                  onClick={onRunAutomation}
-                >
-                  {automationRunning ? 'Running...' : algorithm === 'anneal' ? 'Optimize' : 'Run'}
-                </Button>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-sm font-medium">Console</h3>
-                  <button
-                    className="text-xs text-muted-foreground hover:text-foreground transition-colors"
-                    onClick={() => setConsoleLogs([])}
-                  >
-                    Clear
-                  </button>
-                </div>
-                <div className="h-64 overflow-y-auto rounded-md border bg-muted/40 p-2 font-mono text-xs space-y-0.5">
-                  {consoleLogs.length === 0 && (
-                    <div className="text-muted-foreground italic">No messages yet.</div>
-                  )}
-                  {consoleLogs.map((entry, i) => (
-                    <div key={i} className={
-                      entry.level === 'error' ? 'text-red-600' :
-                      entry.level === 'warn'  ? 'text-yellow-600' :
-                      'text-foreground'
-                    }>
-                      <span className="text-muted-foreground">{entry.time} </span>
-                      {entry.message}
-                    </div>
-                  ))}
-                  <div ref={logEndRef} />
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {activeTab === 'analysis' && (
             <div className="space-y-6">
