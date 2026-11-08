@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Upload, Download, Link, ChevronDown, Lock } from 'lucide-react';
+import { Upload, Download, Link, ChevronDown, Lock, OctagonX } from 'lucide-react';
 import openmanderIcon from '/openmander-icon.svg';
 import { CustomSelect } from './CustomSelect';
 
-import { STATE_CONFIGS } from '@/app/constants/config';
+import type { StateConfig } from '@/app/constants/config';
 import { Label } from './ui/label';
 import { Button } from './ui/button';
 import { Card, CardContent } from './ui/card';
 import type { DistrictStat } from '@/app/constants/metrics';
-import { ethCatFromStat, ETH_CAT_LABELS } from '@/app/constants/metrics';
+import { ethCatFromStat, ethCatShortLabel } from '@/app/constants/metrics';
 import type { RegionStats } from '@/app/hooks/useDistrictData';
 import { partisanLeanClass, partisanLeanLabel, deviationClass } from '@/app/constants/colors';
 import { RankVotesChart } from './RankVotesChart';
@@ -34,6 +34,7 @@ interface SidePanelProps {
   numDistricts: number;
   onNumDistrictsChange: (n: number) => void;
   loadedState: string;
+  stateConfigs: Record<string, StateConfig>;
   onLoadMap?: (state: string, districts: number) => void;
   onPendingStateChange?: (state: string) => void;
   activeDistrict: number;
@@ -64,9 +65,16 @@ interface SidePanelProps {
   annealObjectives: string[];
   onAnnealObjectivesChange: (objectives: string[]) => void;
   automationRunning: boolean;
-  onRunAutomation: () => void;
+  onRunAutomation: (algorithm: SidePanelProps['algorithm']) => void;
+  onAbortAutomation: () => void;
   onExportPlan: () => void;
   onImportPlan: (file: File) => void;
+  availableElections: { series: string; label: string }[];
+  availableCensus: { series: string; label: string }[];
+  selectedElection: string;
+  selectedCensus: string;
+  onElectionChange: (series: string) => void;
+  onCensusChange: (series: string) => void;
 }
 
 
@@ -76,6 +84,7 @@ export function SidePanel(props: SidePanelProps) {
     onTabChange,
     numDistricts,
     loadedState,
+    stateConfigs,
     onLoadMap,
     onPendingStateChange,
     activeDistrict,
@@ -102,14 +111,23 @@ export function SidePanel(props: SidePanelProps) {
     onAnnealObjectivesChange,
     automationRunning,
     onRunAutomation,
+    onAbortAutomation,
     onExportPlan,
     onImportPlan,
+    availableElections,
+    availableCensus,
+    selectedElection,
+    selectedCensus,
+    onElectionChange,
+    onCensusChange,
   } = props;
 
+  const [pendingElection, setPendingElection] = useState(selectedElection);
+  const [pendingCensus, setPendingCensus] = useState(selectedCensus);
   const [showUrlDialog, setShowUrlDialog] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [pendingState, setPendingState] = useState('illinois');
-  const [pendingDistrictsRaw, setPendingDistrictsRaw] = useState(String(STATE_CONFIGS['illinois']?.districts ?? numDistricts));
+  const [pendingDistrictsRaw, setPendingDistrictsRaw] = useState(String(stateConfigs['illinois']?.districts ?? numDistricts));
   const [deviationMode, setDeviationMode] = useState<'percent' | 'absolute'>('percent');
   const [expandedSteps, setExpandedSteps] = useState<('initialize' | 'optimize' | 'finalize')[]>(['initialize']);
   const [stepAlgorithms, setStepAlgorithms] = useState<Record<string, string>>({
@@ -128,13 +146,15 @@ export function SidePanel(props: SidePanelProps) {
     activeTabRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
   }, [activeTab]);
 
-  // When a map is loaded (districts have population), default to the optimize accordion
+  const hasMap = districtStats?.some(d => d.population > 0) ?? false;
+
+  // Open Optimize when a map first becomes available, preserving the user's
+  // open section when statistics update during automation.
   useEffect(() => {
-    const hasMap = districtStats?.some(d => d.population > 0) ?? false;
     if (hasMap) {
       setExpandedSteps(['optimize']);
     }
-  }, [districtStats]);
+  }, [hasMap]);
 
   useEffect(() => {
     setConsoleLogs([]);
@@ -289,7 +309,7 @@ export function SidePanel(props: SidePanelProps) {
                         case 'ethnicity': {
                           const cat = ethCatFromStat(d);
                           const isWhite = cat === 0 || cat === 6 || cat === 12 || cat === 18;
-                          return { label: ETH_CAT_LABELS[cat] ?? '—', className: isWhite ? 'text-muted-foreground' : '' };
+                          return { label: ethCatShortLabel(cat), className: isWhite ? 'text-muted-foreground' : '' };
                         }
                         default: return { label: '—', className: 'text-muted-foreground' };
                       }
@@ -356,24 +376,14 @@ export function SidePanel(props: SidePanelProps) {
                     onChange={(e) => {
                       const s = e.target.value;
                       setPendingState(s);
-                      const d = STATE_CONFIGS[s]?.districts;
+                      const d = stateConfigs[s]?.districts;
                       if (d) setPendingDistrictsRaw(String(d));
                       onPendingStateChange?.(s);
                     }}
                     className="mt-2 flex h-10 w-full items-center justify-between gap-2 rounded-md border-2 border-input bg-background px-3 py-2 text-sm shadow-sm outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/20 transition-colors"
                   >
-                    {[
-                      'alabama', 'alaska', 'arizona', 'arkansas', 'california', 'colorado',
-                      'connecticut', 'delaware', 'district of columbia', 'florida', 'georgia', 'hawaii', 'idaho',
-                      'illinois', 'indiana', 'iowa', 'kansas', 'kentucky', 'louisiana',
-                      'maine', 'maryland', 'massachusetts', 'michigan', 'minnesota', 'mississippi',
-                      'missouri', 'montana', 'nebraska', 'nevada', 'new hampshire', 'new jersey',
-                      'new mexico', 'new york', 'north carolina', 'north dakota', 'ohio', 'oklahoma',
-                      'oregon', 'pennsylvania', 'rhode island', 'south carolina', 'south dakota',
-                      'tennessee', 'texas', 'utah', 'vermont', 'virginia', 'washington',
-                      'west virginia', 'wisconsin', 'wyoming',
-                    ].map((value) => (
-                      <option key={value} value={value} disabled={!(value in STATE_CONFIGS)}>
+                    {Object.keys(stateConfigs).sort().map((value) => (
+                      <option key={value} value={value}>
                         {value.replace(/\b\w/g, c => c.toUpperCase())}
                       </option>
                     ))}
@@ -450,6 +460,51 @@ export function SidePanel(props: SidePanelProps) {
                 </Button>
               </div>
 
+              {workerReady && (availableElections.length > 1 || availableCensus.length > 1) && (
+                <div className="space-y-6">
+                  <div className="flex gap-2">
+                    {availableElections.length > 1 && (
+                      <div className="flex-1 min-w-0">
+                        <Label>Election</Label>
+                        <div className="relative mt-2 flex h-10 w-full items-center rounded-md border-2 border-input bg-background shadow-sm">
+                          <CustomSelect
+                            value={pendingElection}
+                            onChange={setPendingElection}
+                            options={availableElections.map(e => ({ value: e.series, label: e.label }))}
+                            dropdownAlign="left"
+                            fullWidth
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {availableCensus.length > 1 && (
+                      <div className="flex-1 min-w-0">
+                        <Label>Census</Label>
+                        <div className="relative mt-2 flex h-10 w-full items-center rounded-md border-2 border-input bg-background shadow-sm">
+                          <CustomSelect
+                            value={pendingCensus}
+                            onChange={setPendingCensus}
+                            options={availableCensus.map(c => ({ value: c.series, label: c.label }))}
+                            dropdownAlign="left"
+                            fullWidth
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    className="w-full"
+                    disabled={pendingElection === selectedElection && pendingCensus === selectedCensus}
+                    onClick={() => {
+                      if (pendingElection !== selectedElection) onElectionChange(pendingElection);
+                      if (pendingCensus !== selectedCensus) onCensusChange(pendingCensus);
+                    }}
+                  >
+                    Apply
+                  </Button>
+                </div>
+              )}
+
               {showUrlDialog && createPortal(
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setShowUrlDialog(false)}>
                   <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-md mx-4 flex flex-col gap-4" onClick={e => e.stopPropagation()}>
@@ -524,7 +579,7 @@ export function SidePanel(props: SidePanelProps) {
                         </div>
                       )}
                       <div className="border-t pt-4">
-                        <Section title="Demographics (2020)" />
+                        <Section title={`Demographics (${availableCensus.find(c => c.series === selectedCensus)?.label ?? 'Census'})`} />
                         <div className="space-y-1.5">
                           <Stat label="White"    value={`${regionStats.whitePct.toFixed(1)}%`} />
                           <Stat label="Hispanic" value={`${regionStats.hispanicPct.toFixed(1)}%`} />
@@ -569,7 +624,6 @@ export function SidePanel(props: SidePanelProps) {
                 {steps.map((step) => {
                   const isExpanded = expandedSteps.includes(step.key);
                   const selectedAlg = stepAlgorithms[step.key] ?? step.algorithms.filter(a => !a.disabled)[0]?.value ?? '';
-                  const hasMap = districtStats?.some(d => d.population > 0) ?? false;
                   const isLocked = !hasMap && step.key !== 'initialize';
 
                   return (
@@ -735,16 +789,29 @@ export function SidePanel(props: SidePanelProps) {
                             </div>
                           )}
 
+                          <div className="flex gap-2">
                           <Button
-                            className="w-full"
+                            className="flex-1"
                             disabled={automationRunning || !workerReady || (selectedAlg === 'anneal' && annealObjectives.length === 0)}
                             onClick={() => {
                               onAlgorithmChange(selectedAlg as typeof algorithm);
-                              onRunAutomation();
+                              onRunAutomation(selectedAlg as typeof algorithm);
                             }}
                           >
                             {automationRunning ? 'Running...' : step.key === 'optimize' ? 'Optimize' : 'Run'}
                           </Button>
+                          {automationRunning && (
+                            <Button
+                              variant="outline"
+                              size="icon"
+                              className="text-red-600 border-red-300 hover:bg-red-50 hover:text-red-700 shrink-0"
+                              onClick={onAbortAutomation}
+                              title="Abort after current step"
+                            >
+                              <OctagonX className="w-4 h-4" />
+                            </Button>
+                          )}
+                          </div>
                         </div>
                         </div>
                       </div>

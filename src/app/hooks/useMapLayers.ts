@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
 import type { Map } from 'maplibre-gl';
 import type { MutableRefObject } from 'react';
-import { STATE_CONFIGS, getLayerForZoom } from '@/app/constants/config';
-import { districtColor } from '@/app/constants/colors';
+import { type StateConfig, getLayerForZoom } from '@/app/constants/config';
+import { districtColor, OUTLINE_WIDTH } from '@/app/constants/colors';
 
 const ALL_LAYERS = ['state', 'county', 'tract', 'group', 'vtd', 'block'];
 
@@ -11,17 +11,18 @@ export function useMapLayers(params: {
   mapInitialized: boolean;
   pmtilesBufferReady: boolean;
   loadedState: string;
+  loadedConfig: StateConfig | undefined;
   setLoadingStatus: (s: string) => void;
   setSourcesVersion: React.Dispatch<React.SetStateAction<number>>;
   loadedSourcesRef: MutableRefObject<Set<string>>;
   workerReadyRef: MutableRefObject<boolean>;
 }) {
-  const { mapRef, mapInitialized, pmtilesBufferReady, loadedState, setLoadingStatus, setSourcesVersion, loadedSourcesRef, workerReadyRef } = params;
+  const { mapRef, mapInitialized, pmtilesBufferReady, loadedState, loadedConfig, setLoadingStatus, setSourcesVersion, loadedSourcesRef, workerReadyRef } = params;
 
   // Immediately clear layers and pan to the new state when loadedState changes.
   useEffect(() => {
     if (!mapRef.current || !mapInitialized) return;
-    const config = STATE_CONFIGS[loadedState];
+    const config = loadedConfig;
     if (!config) return;
 
     const map = mapRef.current;
@@ -36,14 +37,14 @@ export function useMapLayers(params: {
     if (map.getSource(sourceId)) map.removeSource(sourceId);
     loadedSourcesRef.current.delete('all');
 
-    map.fitBounds(config.bounds, { animate: false, padding: 40 });
+    map.fitBounds(config.bounds, { animate: false, padding: { top: 80, right: 32, bottom: 32, left: 32 } });
   }, [mapInitialized, loadedState]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!mapRef.current || !mapInitialized || !pmtilesBufferReady) return;
-    const config = STATE_CONFIGS[loadedState];
+    const config = loadedConfig;
     if (!config) return;
-
+ 
     const map = mapRef.current;
     const sourceId = 'units-all';
 
@@ -79,7 +80,7 @@ export function useMapLayers(params: {
       };
 
       const linePaint: any = {
-        'line-width': 1.0,
+        'line-width': OUTLINE_WIDTH,
         'line-color': 'rgba(0,0,0,0.7)',
         'line-opacity': 0,
         'line-opacity-transition': { duration: 0 },

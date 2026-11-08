@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { PMTiles } from 'pmtiles';
-import { loadPackFromDirectory } from '@/loadPack';
-import { loadAndCachePMTiles, cacheAndSetPMTiles, setPMTilesBuffer } from '@/pmtilesCache';
-import { STATE_CONFIGS } from '@/app/constants/config';
+import { loadPackFromDirectory } from '@/lib/loadPack';
+import { loadAndCachePMTiles, cacheAndSetPMTiles, setPMTilesBuffer } from '@/lib/pmtilesCache';
+import type { StateConfig } from '@/app/constants/config';
 
 export type LayerZoomRanges = Record<string, { minzoom: number; maxzoom: number }>;
 
@@ -10,6 +10,7 @@ export type PackData = { packFiles: Record<string, Uint8Array> };
 
 export function usePackLoader(
   loadedState: string,
+  config: StateConfig | undefined,
   setLoadingStatus: (s: string) => void,
   onBeforeLoad: () => void,
 ) {
@@ -23,7 +24,6 @@ export function usePackLoader(
   onBeforeLoadRef.current = onBeforeLoad;
 
   useEffect(() => {
-    const config = STATE_CONFIGS[loadedState];
     if (!config) return;
 
     const controller = new AbortController();
@@ -41,7 +41,7 @@ export function usePackLoader(
       try {
         const packsBase = import.meta.env.VITE_PACK_SERVER_URL ?? '/packs';
         const packPath = `${packsBase}/${config.packDir}`;
-        const { packFiles, pmtilesBuffer } = await loadPackFromDirectory(packPath, (cur, total, file) => {
+        const { packFiles, pmtilesBuffer, pmtilesSha256 } = await loadPackFromDirectory(packPath, (cur, total, file) => {
           setLoadingStatus(`Loading pack files... (${cur}/${total})${file ? ` - ${file}` : ''}`);
         }, signal);
         if (signal.aborted) return;
@@ -59,8 +59,10 @@ export function usePackLoader(
           await cacheAndSetPMTiles(pmtilesAbsUrl, pmtilesBuffer);
         } else {
           // PMTiles exists as a single file — use the normal download + cache path.
+          // Pass sha256 from manifest so stale IndexedDB entries are detected and evicted.
           const pmtilesDownloaded = await loadAndCachePMTiles(
             pmtilesUrl,
+            pmtilesSha256 ?? undefined,
             (loaded, total) => {
               const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
               setLoadingStatus(`Downloading geometry tiles... ${pct}%`);
@@ -106,7 +108,7 @@ export function usePackLoader(
 
     run();
     return () => controller.abort();
-  }, [loadedState]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loadedState, config]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Derived immediately from packFiles keys — no async wait needed.
   const hasVtd = mapData === null
