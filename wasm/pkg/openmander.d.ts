@@ -149,8 +149,13 @@ export class WasmPlan {
     equalize_step(series: string, tolerance: number): boolean;
     /**
      * Load assignments from CSV *text* (browser has no file paths).
+     * Accepts full block assignments and prefix-compressed files.
      */
     load_csv_text(csv: string): void;
+    /**
+     * The locked districts, in ascending order.
+     */
+    locked_districts(): Uint32Array;
     constructor(map: WasmMap, num_districts: number);
     num_districts(): number;
     randomize(): void;
@@ -164,11 +169,16 @@ export class WasmPlan {
      * Set assignments from a Uint32Array (index-based).
      */
     set_assignments_u32(arr: Uint32Array): void;
+    /**
+     * Lock or unlock a district (1-indexed). While locked, no blocks can be added to or
+     * removed from it, and optimization algorithms leave it unchanged.
+     */
+    set_district_locked(district: number, locked: boolean): void;
     tabu_balance(series: string, max_iter: number, tabu_tenure: number, boundary_factor: number, candidates_per_iter: number): void;
     /**
-     * Export CSV as *text*.
+     * Export CSV as *text*. With `compress`, writes `geo_id_prefix,district` rows.
      */
-    to_csv_text(): string;
+    to_csv_text(compress?: boolean | null): string;
     /**
      * Export layer geometries as GeoJSON FeatureCollection with district assignments.
      * Returns GeoJSON as a JavaScript object.
@@ -205,6 +215,7 @@ export interface InitOutput {
     readonly wasmplan_equalize_exact_debug: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmplan_equalize_step: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly wasmplan_load_csv_text: (a: number, b: number, c: number) => [number, number];
+    readonly wasmplan_locked_districts: (a: number) => any;
     readonly wasmplan_new: (a: number, b: number) => [number, number, number];
     readonly wasmplan_num_districts: (a: number) => number;
     readonly wasmplan_randomize: (a: number) => [number, number];
@@ -212,8 +223,9 @@ export interface InitOutput {
     readonly wasmplan_recombine: (a: number, b: number, c: number) => [number, number];
     readonly wasmplan_series: (a: number) => [number, number, number];
     readonly wasmplan_set_assignments_u32: (a: number, b: any) => [number, number];
+    readonly wasmplan_set_district_locked: (a: number, b: number, c: number) => [number, number];
     readonly wasmplan_tabu_balance: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
-    readonly wasmplan_to_csv_text: (a: number) => [number, number, number, number];
+    readonly wasmplan_to_csv_text: (a: number, b: number) => [number, number, number, number];
     readonly wasmplan_to_geojson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly __wbg_wasmmap_free: (a: number, b: number) => void;
     readonly wasmmap_column: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];

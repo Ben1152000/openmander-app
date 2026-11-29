@@ -442,6 +442,7 @@ export class WasmPlan {
     }
     /**
      * Load assignments from CSV *text* (browser has no file paths).
+     * Accepts full block assignments and prefix-compressed files.
      * @param {string} csv
      */
     load_csv_text(csv) {
@@ -451,6 +452,14 @@ export class WasmPlan {
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
+    }
+    /**
+     * The locked districts, in ascending order.
+     * @returns {Uint32Array}
+     */
+    locked_districts() {
+        const ret = wasm.wasmplan_locked_districts(this.__wbg_ptr);
+        return ret;
     }
     /**
      * @param {WasmMap} map
@@ -522,6 +531,18 @@ export class WasmPlan {
         }
     }
     /**
+     * Lock or unlock a district (1-indexed). While locked, no blocks can be added to or
+     * removed from it, and optimization algorithms leave it unchanged.
+     * @param {number} district
+     * @param {boolean} locked
+     */
+    set_district_locked(district, locked) {
+        const ret = wasm.wasmplan_set_district_locked(this.__wbg_ptr, district, locked);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * @param {string} series
      * @param {number} max_iter
      * @param {number} tabu_tenure
@@ -537,14 +558,15 @@ export class WasmPlan {
         }
     }
     /**
-     * Export CSV as *text*.
+     * Export CSV as *text*. With `compress`, writes `geo_id_prefix,district` rows.
+     * @param {boolean | null} [compress]
      * @returns {string}
      */
-    to_csv_text() {
+    to_csv_text(compress) {
         let deferred2_0;
         let deferred2_1;
         try {
-            const ret = wasm.wasmplan_to_csv_text(this.__wbg_ptr);
+            const ret = wasm.wasmplan_to_csv_text(this.__wbg_ptr, isLikeNone(compress) ? 0xFFFFFF : compress ? 1 : 0);
             var ptr1 = ret[0];
             var len1 = ret[1];
             if (ret[3]) {

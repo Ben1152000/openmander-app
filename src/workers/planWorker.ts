@@ -11,10 +11,13 @@
 //   { type: 'anneal', configJson: string }
 //   { type: 'new-plan', numDistricts: number }                 — fresh plan on the already-loaded map
 //   { type: 'get-columns', id: number, series: string[] }      — per-layer data columns (answered out of band)
+//   { type: 'set-district-locked', id, district, locked }      — lock/unlock a district (answered out of band)
 //
 // Messages out:
 //   { type: 'ready', geoIdIndex, unitNames, blockParents, seriesNames } — init complete
-//   { type: 'columns', id, columns: Record<layer, Record<series, Float64Array>> } (buffers transferred)
+//   { type: 'response', id, result?, error? }                  — reply to an out-of-band request
+//     get-columns → Record<layer, Record<series, Float64Array>> (buffers transferred)
+//     set-district-locked → number[] (all locked districts)
 //   { type: 'assignments', data: Uint32Array, done: boolean } — progress or completion (buffer transferred)
 //   { type: 'geometries', items: {district: number, wkb: Uint8Array}[] } — WKB per district (buffers transferred)
 //   { type: 'stats', districtStats, regionStats, unsolicited? } — district/region stats
@@ -173,24 +176,37 @@ function sendStats(unsolicited = false) {
   (self as any).postMessage({ type: 'stats', districtStats, regionStats, unsolicited });
 }
 
-/// Reply to a 'get-columns' request with every requested series that exists, for every layer.
-function sendColumns(id: number, series: string[]) {
+/// Answer an out-of-band request: run `handler` and post its result (or error) tagged with `id`.
+function respond(id: number, handler: () => { result: unknown; transfer?: ArrayBuffer[] }) {
   try {
-    if (!wasmMap) throw new Error('Worker not initialized');
-    const columns: Record<string, Record<string, Float64Array>> = {};
-    const transfer: ArrayBuffer[] = [];
-    for (const layer of wasmMap.layers_present() as string[]) {
-      const layerCols: Record<string, Float64Array> = {};
-      for (const name of series) {
-        const col = wasmMap.column(layer, name);
-        if (col) { layerCols[name] = col; transfer.push(col.buffer as ArrayBuffer); }
-      }
-      columns[layer] = layerCols;
-    }
-    (self as any).postMessage({ type: 'columns', id, columns }, transfer);
+    const { result, transfer = [] } = handler();
+    (self as any).postMessage({ type: 'response', id, result }, transfer);
   } catch (err) {
-    (self as any).postMessage({ type: 'columns', id, columns: {}, error: String(err) });
+    (self as any).postMessage({ type: 'response', id, error: String(err) });
   }
+}
+
+/// Every requested series that exists, for every layer.
+function getColumns(series: string[]) {
+  if (!wasmMap) throw new Error('Worker not initialized');
+  const columns: Record<string, Record<string, Float64Array>> = {};
+  const transfer: ArrayBuffer[] = [];
+  for (const layer of wasmMap.layers_present() as string[]) {
+    const layerCols: Record<string, Float64Array> = {};
+    for (const name of series) {
+      const col = wasmMap.column(layer, name);
+      if (col) { layerCols[name] = col; transfer.push(col.buffer as ArrayBuffer); }
+    }
+    columns[layer] = layerCols;
+  }
+  return { result: columns, transfer };
+}
+
+/// Lock or unlock a district; returns the full list of locked districts.
+function setDistrictLocked(district: number, locked: boolean) {
+  if (!wasmPlan) throw new Error('Worker not initialized');
+  wasmPlan.set_district_locked(district, locked);
+  return { result: Array.from(wasmPlan.locked_districts()) };
 }
 
 self.onmessage = async (e: MessageEvent) => {
@@ -209,7 +225,8 @@ self.onmessage = async (e: MessageEvent) => {
     | { type: 'abort' }
     | { type: 'set-data-series'; electionSeries: string; censusSeries: string }
     | { type: 'new-plan'; numDistricts: number }
-    | { type: 'get-columns'; id: number; series: string[] };
+    | { type: 'get-columns'; id: number; series: string[] }
+    | { type: 'set-district-locked'; id: number; district: number; locked: boolean };
 
   try {
     if (msg.type === 'abort') {
@@ -226,7 +243,12 @@ self.onmessage = async (e: MessageEvent) => {
     }
 
     if (msg.type === 'get-columns') {
-      sendColumns(msg.id, msg.series);
+      respond(msg.id, () => getColumns(msg.series));
+      return;
+    }
+
+    if (msg.type === 'set-district-locked') {
+      respond(msg.id, () => setDistrictLocked(msg.district, msg.locked));
       return;
     }
 
@@ -358,6 +380,9 @@ self.onmessage = async (e: MessageEvent) => {
 
     } else if (msg.type === 'set-assignments') {
       if (!wasmPlan) throw new Error('Worker not initialized');
+      // Importing replaces the whole plan, so it starts with every district unlocked
+      // (the core rejects replacing a locked district's blocks).
+      for (const district of wasmPlan.locked_districts()) wasmPlan.set_district_locked(district, false);
       wasmPlan.set_assignments_u32(msg.data);
       const setAssignments = new Uint32Array(wasmPlan.assignments_u32());
       (self as any).postMessage({ type: 'assignments', data: setAssignments, done: true }, [setAssignments.buffer]);

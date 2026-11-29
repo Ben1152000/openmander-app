@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Upload, Download, Link, OctagonX } from 'lucide-react';
+import { Upload, Download, Link, OctagonX, Lock, LockOpen } from 'lucide-react';
 import openmanderIcon from '/openmander-icon.svg';
 import { CustomSelect } from './CustomSelect';
 
@@ -39,6 +39,9 @@ interface SidePanelProps {
   onPendingStateChange?: (state: string) => void;
   activeDistrict: number;
   onActiveDistrictChange: (n: number) => void;
+  /** Districts that can't gain or lose blocks. */
+  lockedDistricts: Set<number>;
+  onToggleDistrictLock: (district: number) => void;
   paintMode: boolean;
   onPaintModeChange: (enabled: boolean) => void;
   visualizationMode: string;
@@ -89,6 +92,8 @@ export function SidePanel(props: SidePanelProps) {
     onPendingStateChange,
     activeDistrict,
     onActiveDistrictChange,
+    lockedDistricts,
+    onToggleDistrictLock,
     onRefreshDistricts,
     districtColorMetric,
     onDistrictColorMetricChange,
@@ -124,6 +129,14 @@ export function SidePanel(props: SidePanelProps) {
 
   const [pendingElection, setPendingElection] = useState(selectedElection);
   const [pendingCensus, setPendingCensus] = useState(selectedCensus);
+  // Re-sync the pending picks whenever the applied selection changes (e.g. reset to the
+  // defaults on a state switch), so the dropdowns never show a series from the previous state.
+  const [appliedSeries, setAppliedSeries] = useState({ election: selectedElection, census: selectedCensus });
+  if (appliedSeries.election !== selectedElection || appliedSeries.census !== selectedCensus) {
+    setAppliedSeries({ election: selectedElection, census: selectedCensus });
+    setPendingElection(selectedElection);
+    setPendingCensus(selectedCensus);
+  }
   const [showUrlDialog, setShowUrlDialog] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [pendingState, setPendingState] = useState('illinois');
@@ -300,6 +313,7 @@ export function SidePanel(props: SidePanelProps) {
                     })();
 
                     const isSelected = d.district === activeDistrict;
+                    const isLocked = lockedDistricts.has(d.district);
                     return (
                       <tr
                         key={d.district}
@@ -310,6 +324,17 @@ export function SidePanel(props: SidePanelProps) {
                           <div className="flex items-center gap-2">
                             <div className={`w-3 h-3 rounded ${isSelected ? 'ring-2 ring-foreground ring-offset-1' : ''}`} style={{ backgroundColor: districtSwatchColors[d.district] ?? d.color }} />
                             <span>{d.district}</span>
+                            <button
+                              type="button"
+                              className={`p-0.5 rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${isLocked ? 'text-foreground' : 'text-muted-foreground/50 hover:text-foreground'}`}
+                              disabled={!workerReady || automationRunning}
+                              onClick={(e) => { e.stopPropagation(); onToggleDistrictLock(d.district); }}
+                              title={isLocked ? `Unlock district ${d.district}` : `Lock district ${d.district}`}
+                              aria-label={isLocked ? `Unlock district ${d.district}` : `Lock district ${d.district}`}
+                              aria-pressed={isLocked}
+                            >
+                              {isLocked ? <Lock className="w-3.5 h-3.5" /> : <LockOpen className="w-3.5 h-3.5" />}
+                            </button>
                           </div>
                         </td>
                         <td className="py-3 px-3 text-right text-muted-foreground">

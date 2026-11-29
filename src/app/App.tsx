@@ -116,6 +116,15 @@ export default function App() {
   const featureHashesRef = useRef<Record<string, string>>({});
   const [alertMessage, setAlertMessage] = useState<string | null>(null);
   const [activeDistrict, setActiveDistrict] = useState<number>(1);
+  // Districts locked in the plan worker (no blocks may be added or removed). The ref
+  // lets long-lived map handlers check locks without re-subscribing.
+  const [lockedDistricts, setLockedDistricts] = useState<Set<number>>(new Set());
+  const lockedDistrictsRef = useRef<Set<number>>(new Set());
+  const applyLockedDistricts = (locked: Iterable<number>) => {
+    const set = new Set(locked);
+    lockedDistrictsRef.current = set;
+    setLockedDistricts(set);
+  };
   const [drawingTool, setDrawingTool] = useState<DrawingTool>('pan');
   const [hoverUnit, setHoverUnit] = useState<{ geoId: string; layer: string; index: number; x: number; y: number } | null>(null);
   const [hoverDistrict, setHoverDistrict] = useState<{ district: number; x: number; y: number } | null>(null);
@@ -266,8 +275,14 @@ export default function App() {
   usePaintHandlers({
     mapRef, mapInitialized, currentLayer, drawingTool, activeDistrict, assignmentsRef, setDistrictCounts, featureHashesRef,
     geoIdByIndexRef, automationRunning,
-    onAssignUnit: (layer, geoId, district) => { planRef.current?.assignUnit(layer, geoId, district); },
-    onAssignUnitsBatch: (layer, geoIds, district) => { planRef.current?.assignUnitsBatch(layer, geoIds, district); },
+    onAssignUnit: (layer, geoId, district) => {
+      if (rejectLockedPaint(district)) return;
+      planRef.current?.assignUnit(layer, geoId, district);
+    },
+    onAssignUnitsBatch: (layer, geoIds, district) => {
+      if (rejectLockedPaint(district)) return;
+      planRef.current?.assignUnitsBatch(layer, geoIds, district);
+    },
     onHoverUnit: (info) => setHoverUnit(info),
     isDistrictHoveredRef,
   });
@@ -403,6 +418,18 @@ export default function App() {
         const { elections, census } = availableSeries(payload.seriesNames);
         setAvailableElections(elections);
         setAvailableCensus(census);
+        // Fall back to the first available series if the default isn't in this pack.
+        const pick = (list: { series: string }[], current: string) =>
+          list.length === 0 || list.some(e => e.series === current) ? current : list[0].series;
+        const election = pick(elections, selectedElectionRef.current);
+        const censusSeries = pick(census, selectedCensusRef.current);
+        if (election !== selectedElectionRef.current || censusSeries !== selectedCensusRef.current) {
+          selectedElectionRef.current = election;
+          selectedCensusRef.current = censusSeries;
+          setSelectedElection(election);
+          setSelectedCensus(censusSeries);
+          planRef.current?.setDataSeries(election, censusSeries);
+        }
         // loadColumns is stable (refs + stable setters only), so the mount-time closure is safe.
         loadColumns(selectedElectionRef.current, selectedCensusRef.current);
       },
@@ -445,6 +472,8 @@ export default function App() {
     setSelectedCensus('T_20_CENS');
     setAvailableElections([]);
     setAvailableCensus([]);
+
+    applyLockedDistricts([]); // a fresh plan starts with no locked districts
 
     // In production, pack buffers are transferred to the worker (detached here) — see WorkerPlan.init.
     planRef.current.init(mapData.packFiles, numDistricts).then(() => {
@@ -529,18 +558,36 @@ export default function App() {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Painting into a locked district is refused by the plan worker; catch it here so the
+  // user gets an explanation instead of a silent no-op. Erasing (district 0) is always allowed;
+  // blocks inside locked districts are skipped by the worker.
+  const rejectLockedPaint = (district: number) => {
+    if (district === 0 || !lockedDistrictsRef.current.has(district)) return false;
+    setAlertMessage(`District ${district} is locked. Unlock it in the Districts table to add blocks to it.`);
+    return true;
+  };
+
+  const handleToggleDistrictLock = (district: number) => {
+    const locked = !lockedDistrictsRef.current.has(district);
+    planRef.current?.setDistrictLocked(district, locked).then(
+      applyLockedDistricts,
+      (err: Error) => setAlertMessage(`Error: ${err.message}`),
+    );
+  };
+
   const handleRunAutomation = () => {
     if (!workerReadyRef.current || !planRef.current) return;
     setLoadingStatus('Running...');
     setAutomationRunning(true);
     automationRunningRef.current = true;
     const done = () => { automationRunningRef.current = false; abortRequestedRef.current = false; setAutomationRunning(false); setLoadingStatus(''); };
+    const failed = (err: Error) => { done(); setAlertMessage(`Error: ${err.message}`); };
     if (algorithm === 'random-initialization') {
-      planRef.current.randomize().then(done, done);
+      planRef.current.randomize().then(done, failed);
     } else if (algorithm === 'minimize-county-splits') {
-      planRef.current.randomizeMinimizeCountySplits('T_20_CENS_Total').then(done, done);
+      planRef.current.randomizeMinimizeCountySplits('T_20_CENS_Total').then(done, failed);
     } else if (algorithm === 'pop-balance') {
-      planRef.current.equalize('T_20_CENS_Total', popTolerance, popIterations).then(done, done);
+      planRef.current.equalize('T_20_CENS_Total', popTolerance, popIterations).then(done, failed);
     } else if (algorithm === 'anneal') {
       const metrics = annealObjectives.map(obj => {
         if (obj === 'population')   return { type: 'PopulationDeviationSmooth', pop_series: 'T_20_CENS_Total' };
@@ -563,11 +610,11 @@ export default function App() {
       const preStep = isEmpty
         ? planRef.current.randomize().then(() => planRef.current!.equalize('T_20_CENS_Total', 0.01, 500))
         : Promise.resolve();
-      preStep.then(() => abortRequestedRef.current ? done() : planRef.current!.anneal(JSON.stringify(annealConfig))).then(done, done);
+      preStep.then(() => abortRequestedRef.current ? done() : planRef.current!.anneal(JSON.stringify(annealConfig))).then(done, failed);
     } else if (algorithm === 'equalize-exact') {
-      planRef.current.equalizeExact('T_20_CENS_Total').then(done, done);
+      planRef.current.equalizeExact('T_20_CENS_Total').then(done, failed);
     } else if (algorithm === 'debug-equalization-graph') {
-      planRef.current.debugEqualizationGraph('T_20_CENS_Total').then(done, done);
+      planRef.current.debugEqualizationGraph('T_20_CENS_Total').then(done, failed);
     }
   };
 
@@ -642,13 +689,15 @@ export default function App() {
           acc[d] = (acc[d] ?? 0) + 1; return acc;
         }, {})
       );
-      planRef.current?.setAssignments(arr);
-      setVisualizationMode('districts');
-      if (unmatched > 0) {
-        setAlertMessage(`Imported ${matched.toLocaleString()} blocks. Warning: ${unmatched.toLocaleString()} rows did not match any block in the loaded state.`);
-      } else {
-        setAlertMessage(`Successfully imported ${matched.toLocaleString()} block assignments.`);
-      }
+      applyLockedDistricts([]); // the worker unlocks every district before importing
+      planRef.current?.setAssignments(arr).then(() => {
+        setVisualizationMode('districts');
+        if (unmatched > 0) {
+          setAlertMessage(`Imported ${matched.toLocaleString()} blocks. Warning: ${unmatched.toLocaleString()} rows did not match any block in the loaded state.`);
+        } else {
+          setAlertMessage(`Successfully imported ${matched.toLocaleString()} block assignments.`);
+        }
+      }, (err: Error) => setAlertMessage(`Import failed: ${err.message}`));
     });
   };
 
@@ -660,9 +709,11 @@ export default function App() {
     setDistrictColorMetric('default');
     setShowOutlines(true);
     setLayerOverride(null);
-    setAvailableElections([]);
-    setAvailableCensus([]);
     if (state !== loadedState) {
+      // A different state brings a new series list on 'ready'. (Same-state reloads keep the
+      // current list: newPlan doesn't re-send 'ready', so clearing it would hide the selectors.)
+      setAvailableElections([]);
+      setAvailableCensus([]);
       resetPmtilesBuffer();
     } else if (mapData && planRef.current) {
       // Same state — the map is already loaded in the worker; just start a fresh plan on it.
@@ -671,6 +722,7 @@ export default function App() {
       setWorkerReady(false);
       setDrawingTool('pan');
       setLoadingStatus('Creating new plan...');
+      applyLockedDistricts([]);
       planRef.current.newPlan(districts).then(() => {
         workerReadyRef.current = true;
         setWorkerReady(true);
@@ -712,6 +764,8 @@ export default function App() {
     },
     activeDistrict,
     onActiveDistrictChange: (n: number) => { setActiveDistrict(n); if (n !== 0) setPrevDistrict(0); },
+    lockedDistricts,
+    onToggleDistrictLock: handleToggleDistrictLock,
     paintMode: drawingTool === 'paint',
     onPaintModeChange: (enabled: boolean) => setDrawingTool(enabled ? 'paint' : 'pan'),
     visualizationMode,
