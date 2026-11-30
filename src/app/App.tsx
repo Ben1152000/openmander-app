@@ -148,6 +148,7 @@ export default function App() {
     setDrawingTool(tool);
   };
   const [, setDistrictCounts] = useState<Record<number, number>>({});
+  const [unassignedBlocks, setUnassignedBlocks] = useState(0); // from the worker's stats
 
   // Visualization mode
   const [visualizationMode, setVisualizationMode] = useState<'districts' | 'map'>('districts');
@@ -275,14 +276,9 @@ export default function App() {
   usePaintHandlers({
     mapRef, mapInitialized, currentLayer, drawingTool, activeDistrict, assignmentsRef, setDistrictCounts, featureHashesRef,
     geoIdByIndexRef, automationRunning,
-    onAssignUnit: (layer, geoId, district) => {
-      if (rejectLockedPaint(district)) return;
-      planRef.current?.assignUnit(layer, geoId, district);
-    },
-    onAssignUnitsBatch: (layer, geoIds, district) => {
-      if (rejectLockedPaint(district)) return;
-      planRef.current?.assignUnitsBatch(layer, geoIds, district);
-    },
+    onAssignUnit: (layer, geoId, district) => planRef.current?.assignUnit(layer, geoId, district),
+    onAssignUnitsBatch: (layer, geoIds, district) => planRef.current?.assignUnitsBatch(layer, geoIds, district),
+    canPaintDistrict: (district) => !rejectLockedPaint(district),
     onHoverUnit: (info) => setHoverUnit(info),
     isDistrictHoveredRef,
   });
@@ -434,7 +430,11 @@ export default function App() {
         loadColumns(selectedElectionRef.current, selectedCensusRef.current);
       },
       onGeometries: (items, dem, rep) => applyWorkerGeometriesRef.current?.(items, dem, rep),
-      onStats: (ds, rs) => applyWorkerStatsRef.current?.(ds, rs),
+      onStats: (ds, rs, locked, unassigned) => {
+        applyWorkerStatsRef.current?.(ds, rs);
+        applyLockedDistricts(locked); // stable: only touches a ref and a state setter
+        setUnassignedBlocks(unassigned);
+      },
     });
     return () => { planRef.current?.terminate(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -558,12 +558,14 @@ export default function App() {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Painting into a locked district is refused by the plan worker; catch it here so the
-  // user gets an explanation instead of a silent no-op. Erasing (district 0) is always allowed;
-  // blocks inside locked districts are skipped by the worker.
+  // Painting into a locked district (or erasing while the unassigned district is locked) is
+  // refused by the plan worker; catch it here so the user gets an explanation instead of a
+  // silent no-op. Blocks inside locked districts are skipped by the worker.
   const rejectLockedPaint = (district: number) => {
-    if (district === 0 || !lockedDistrictsRef.current.has(district)) return false;
-    setAlertMessage(`District ${district} is locked. Unlock it in the Districts table to add blocks to it.`);
+    if (!lockedDistrictsRef.current.has(district)) return false;
+    setAlertMessage(district === 0
+      ? 'Unassigned blocks are locked. Unlock the "None" row in the Districts table to erase blocks.'
+      : `District ${district} is locked. Unlock it in the Districts table to add blocks to it.`);
     return true;
   };
 
@@ -766,6 +768,7 @@ export default function App() {
     onActiveDistrictChange: (n: number) => { setActiveDistrict(n); if (n !== 0) setPrevDistrict(0); },
     lockedDistricts,
     onToggleDistrictLock: handleToggleDistrictLock,
+    unassignedBlocks,
     paintMode: drawingTool === 'paint',
     onPaintModeChange: (enabled: boolean) => setDrawingTool(enabled ? 'paint' : 'pan'),
     visualizationMode,

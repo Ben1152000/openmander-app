@@ -15,6 +15,9 @@ export function usePaintHandlers(params: {
   geoIdByIndexRef: MutableRefObject<Record<string, string[]>>;
   onAssignUnit: (layer: string, geoId: string, district: number) => void;
   onAssignUnitsBatch: (layer: string, geoIds: string[], district: number) => void;
+  /** Whether blocks may be painted into `district` (0 = erase). Called once at the start of
+   *  each stroke/box, before any local state changes; it should explain a refusal itself. */
+  canPaintDistrict?: (district: number) => boolean;
   automationRunning: boolean;
   onHoverUnit?: (info: { geoId: string; layer: string; index: number; x: number; y: number } | null) => void;
   isDistrictHoveredRef?: MutableRefObject<boolean>;
@@ -22,7 +25,7 @@ export function usePaintHandlers(params: {
   const {
     mapRef, mapInitialized, currentLayer, drawingTool, activeDistrict,
     assignmentsRef, setDistrictCounts, featureHashesRef, geoIdByIndexRef,
-    onAssignUnit, onAssignUnitsBatch, automationRunning, onHoverUnit, isDistrictHoveredRef,
+    onAssignUnit, onAssignUnitsBatch, canPaintDistrict, automationRunning, onHoverUnit, isDistrictHoveredRef,
   } = params;
 
   const hoveredIdRef = useRef<string | number | null>(null);
@@ -192,6 +195,7 @@ export function usePaintHandlers(params: {
 
         // Ignore accidental single clicks (treat as no-op, not a point query).
         if (x2 - x1 < 4 && y2 - y1 < 4) return;
+        if (canPaintDistrict && !canPaintDistrict(activeDistrict)) return;
 
         const features = map.queryRenderedFeatures([[x1, y1], [x2, y2]], { layers: [fillLayerId] });
 
@@ -291,6 +295,11 @@ export function usePaintHandlers(params: {
       // Prevent map drag when painting
       e.preventDefault();
 
+      // Refused strokes (e.g. a locked district) never start, so the refusal is shown once
+      // and no local state is changed optimistically.
+      const target = drawingTool === 'erase' ? 0 : activeDistrict;
+      if (canPaintDistrict && !canPaintDistrict(target)) return;
+
       isPaintingRef.current = true;
       lastPaintedGeoIdRef.current = null;
       const info = getFeatureInfo(e);
@@ -344,7 +353,10 @@ export function usePaintHandlers(params: {
     map.on('mouseup', handleMouseUp);
     map.on('mouseleave', handleMapMouseLeave);
     map.on('mouseleave', fillLayerId, handleLayerMouseLeave);
+    // A release outside the map canvas (e.g. over a dialog) must still end the stroke.
+    window.addEventListener('mouseup', handleMouseUp);
     return () => {
+      window.removeEventListener('mouseup', handleMouseUp);
       map.off('mousedown', fillLayerId, handleMouseDown);
       map.off('mousemove', fillLayerId, handleMouseMove);
       map.off('mouseup', handleMouseUp);

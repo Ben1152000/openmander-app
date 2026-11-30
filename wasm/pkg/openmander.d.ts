@@ -153,7 +153,7 @@ export class WasmPlan {
      */
     load_csv_text(csv: string): void;
     /**
-     * The locked districts, in ascending order.
+     * The locked districts, in ascending order (0 = unassigned).
      */
     locked_districts(): Uint32Array;
     constructor(map: WasmMap, num_districts: number);
@@ -170,7 +170,7 @@ export class WasmPlan {
      */
     set_assignments_u32(arr: Uint32Array): void;
     /**
-     * Lock or unlock a district (1-indexed). While locked, no blocks can be added to or
+     * Lock or unlock a district (0 = unassigned). While locked, no blocks can be added to or
      * removed from it, and optimization algorithms leave it unchanged.
      */
     set_district_locked(district: number, locked: boolean): void;
@@ -227,6 +227,7 @@ export interface InitOutput {
     readonly wasmplan_tabu_balance: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly wasmplan_to_csv_text: (a: number, b: number) => [number, number, number, number];
     readonly wasmplan_to_geojson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly init: () => void;
     readonly __wbg_wasmmap_free: (a: number, b: number) => void;
     readonly wasmmap_column: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly wasmmap_geo_id_index_json: (a: number) => [number, number, number, number];
@@ -237,7 +238,6 @@ export interface InitOutput {
     readonly wasmmap_to_geojson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly wasmmap_to_svg: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmmap_unit_names: (a: number, b: number, c: number) => [number, number, number];
-    readonly init: () => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;

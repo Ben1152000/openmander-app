@@ -20,7 +20,9 @@
 //     set-district-locked → number[] (all locked districts)
 //   { type: 'assignments', data: Uint32Array, done: boolean } — progress or completion (buffer transferred)
 //   { type: 'geometries', items: {district: number, wkb: Uint8Array}[] } — WKB per district (buffers transferred)
-//   { type: 'stats', districtStats, regionStats, unsolicited? } — district/region stats
+//   { type: 'stats', districtStats, regionStats, lockedDistricts, unassignedBlocks, unsolicited? } — district/region stats
+//     (lockedDistricts: current locks, since an operation can change them, e.g. randomizing
+//     releases an unassigned-district lock that covers every block)
 //     (unsolicited: sent without a pending request, e.g. after set-data-series)
 //   { type: 'log', message: string }                          — forwarded console.log (worker runs off main thread)
 //   { type: 'error', message: string }
@@ -125,7 +127,11 @@ function sendStats(unsolicited = false) {
     ? Array.from((wasmPlan as any).district_totals(`${censusSeries}_Total`) as any) as number[]
     : [];
 
-  const ideal = regionPop > 0 && populations.length > 0 ? regionPop / populations.length : 0;
+  // With the unassigned district locked, its blocks are out of every district, so districts
+  // share only the assigned population (matches the core's population-deviation metrics).
+  const lockedDistricts = Array.from(wasmPlan.locked_districts());
+  const districtedPop = lockedDistricts.includes(0) ? populations.reduce((a, b) => a + b, 0) : regionPop;
+  const ideal = districtedPop > 0 && populations.length > 0 ? districtedPop / populations.length : 0;
 
   const demVotes: number[] | null = available.includes(`${electionSeries}_Dem`)
     ? Array.from((wasmPlan as any).district_totals(`${electionSeries}_Dem`) as any) as number[] : null;
@@ -173,7 +179,11 @@ function sendStats(unsolicited = false) {
     };
   });
 
-  (self as any).postMessage({ type: 'stats', districtStats, regionStats, unsolicited });
+  // Blocks in no district (including zero-population water blocks); drives the "None" row.
+  let unassignedBlocks = 0;
+  for (const d of wasmPlan.assignments_u32()) if (d === 0) unassignedBlocks++;
+
+  (self as any).postMessage({ type: 'stats', districtStats, regionStats, lockedDistricts, unassignedBlocks, unsolicited });
 }
 
 /// Answer an out-of-band request: run `handler` and post its result (or error) tagged with `id`.

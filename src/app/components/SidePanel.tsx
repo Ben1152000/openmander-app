@@ -42,6 +42,8 @@ interface SidePanelProps {
   /** Districts that can't gain or lose blocks. */
   lockedDistricts: Set<number>;
   onToggleDistrictLock: (district: number) => void;
+  /** Number of blocks in no district. */
+  unassignedBlocks: number;
   paintMode: boolean;
   onPaintModeChange: (enabled: boolean) => void;
   visualizationMode: string;
@@ -94,6 +96,7 @@ export function SidePanel(props: SidePanelProps) {
     onActiveDistrictChange,
     lockedDistricts,
     onToggleDistrictLock,
+    unassignedBlocks,
     onRefreshDistricts,
     districtColorMetric,
     onDistrictColorMetricChange,
@@ -272,12 +275,28 @@ export function SidePanel(props: SidePanelProps) {
                 <tbody>
                   {regionStats && (() => {
                     const assignedPop = districtStats.reduce((sum, d) => sum + d.population, 0);
-                    const unassignedPop = Math.round(regionStats.totalPop - assignedPop);
-                    if (unassignedPop <= 0) return null;
+                    const unassignedPop = Math.max(0, Math.round(regionStats.totalPop - assignedPop));
+                    const isLocked = lockedDistricts.has(0);
+                    // Shown iff at least one block is unassigned (even zero-population water
+                    // blocks, e.g. Lake Michigan), so the unassigned district can be locked.
+                    if (unassignedBlocks <= 0) return null;
                     return (
                       <tr className="border-b text-muted-foreground">
                         <td className="py-3 pl-6 pr-3">
-                          <span>None</span>
+                          <div className="flex items-center gap-2">
+                            <span>None</span>
+                            <button
+                              type="button"
+                              className={`p-0.5 rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${isLocked ? 'text-foreground' : 'text-muted-foreground/50 hover:text-foreground'}`}
+                              disabled={!workerReady || automationRunning}
+                              onClick={() => onToggleDistrictLock(0)}
+                              title={isLocked ? 'Unlock unassigned blocks' : 'Lock unassigned blocks (they stay out of every district)'}
+                              aria-label={isLocked ? 'Unlock unassigned blocks' : 'Lock unassigned blocks'}
+                              aria-pressed={isLocked}
+                            >
+                              {isLocked ? <Lock className="w-3.5 h-3.5" /> : <LockOpen className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-right">{unassignedPop.toLocaleString()}</td>
                         <td className="py-3 px-3 text-right">—</td>

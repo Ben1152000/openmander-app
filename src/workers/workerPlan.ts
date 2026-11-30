@@ -37,7 +37,7 @@ export type ColumnsPayload = Record<string, Record<string, Float64Array>>;
 export type WorkerPlanCallbacks = {
   onAssignments: (data: Uint32Array, done: boolean) => void;
   onGeometries: (items: GeometryItem[], demTotals: number[] | null, repTotals: number[] | null) => void;
-  onStats: (districtStats: DistrictStat[], regionStats: RegionStats) => void;
+  onStats: (districtStats: DistrictStat[], regionStats: RegionStats, lockedDistricts: number[], unassignedBlocks: number) => void;
   onReady: (payload: ReadyPayload) => void;
   onLog: (message: string) => void;
 };
@@ -89,7 +89,7 @@ export class WorkerPlan {
         break;
 
       case 'stats':
-        this.callbacks.onStats(msg.districtStats, msg.regionStats);
+        this.callbacks.onStats(msg.districtStats, msg.regionStats, msg.lockedDistricts ?? [], msg.unassignedBlocks ?? 0);
         if (this.waitingFor === 'stats' && !msg.unsolicited) this.settle();
         break;
 

@@ -454,7 +454,7 @@ export class WasmPlan {
         }
     }
     /**
-     * The locked districts, in ascending order.
+     * The locked districts, in ascending order (0 = unassigned).
      * @returns {Uint32Array}
      */
     locked_districts() {
@@ -531,7 +531,7 @@ export class WasmPlan {
         }
     }
     /**
-     * Lock or unlock a district (1-indexed). While locked, no blocks can be added to or
+     * Lock or unlock a district (0 = unassigned). While locked, no blocks can be added to or
      * removed from it, and optimization algorithms leave it unchanged.
      * @param {number} district
      * @param {boolean} locked
