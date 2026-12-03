@@ -29,14 +29,17 @@
 
 import init, { WasmMap, WasmPlan } from '../../wasm/pkg/openmander';
 
+// The worker global scope; TypeScript's DOM lib types `self` as a Window, whose postMessage differs.
+const ctx = self as unknown as { postMessage(message: unknown, transfer?: Transferable[]): void };
+
 // Forward logs to the main thread so they appear in the DevTools console under the page context.
 function log(message: string) {
-  (self as any).postMessage({ type: 'log', message });
+  ctx.postMessage({ type: 'log', message });
 }
 
 // Intercept console methods so WASM output (web_sys::console::log etc.) is forwarded to the main thread.
 // Must run before WASM init so the patched console is in place when the module loads.
-const stringify = (arg: any): string => {
+const stringify = (arg: unknown): string => {
   if (typeof arg === 'string') return arg;
   if (arg === null || arg === undefined) return String(arg);
   try { return JSON.stringify(arg) ?? String(arg); } catch { return String(arg); }
@@ -44,9 +47,9 @@ const stringify = (arg: any): string => {
 
 (['log', 'warn', 'error', 'info', 'debug'] as const).forEach((method) => {
   const original = console[method].bind(console);
-  (console as any)[method] = (...args: any[]) => {
+  console[method] = (...args: unknown[]) => {
     original(...args); // still visible in worker DevTools context
-    (self as any).postMessage({ type: 'log', message: args.map(stringify).join(' ') });
+    ctx.postMessage({ type: 'log', message: args.map(stringify).join(' ') });
   };
 });
 
@@ -79,30 +82,31 @@ function sendGeometries() {
   if (!wasmPlan) return;
   const raw = wasmPlan.district_geometries_wkb();
   const items: { district: number; wkb: Uint8Array }[] = [];
-  for (let i = 0; i < (raw as any).length; i++) {
-    const entry = (raw as any)[i];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
     items.push({ district: entry.district as number, wkb: entry.wkb as Uint8Array });
   }
 
   // Include partisan totals so the main thread doesn't need to call plan.district_totals()
-  const available: string[] = (wasmPlan as any).series() as string[];
+  const available: string[] = wasmPlan.series() as string[];
   const demTotals: number[] | null = available.includes(`${electionSeries}_Dem`)
-    ? Array.from((wasmPlan as any).district_totals(`${electionSeries}_Dem`) as number[]) : null;
+    ? Array.from(wasmPlan.district_totals(`${electionSeries}_Dem`) as number[]) : null;
   const repTotals: number[] | null = available.includes(`${electionSeries}_Rep`)
-    ? Array.from((wasmPlan as any).district_totals(`${electionSeries}_Rep`) as number[]) : null;
+    ? Array.from(wasmPlan.district_totals(`${electionSeries}_Rep`) as number[]) : null;
 
   const transferables = items.map(item => item.wkb.buffer as ArrayBuffer);
-  (self as any).postMessage({ type: 'geometries', items, demTotals, repTotals }, transferables);
+  ctx.postMessage({ type: 'geometries', items, demTotals, repTotals }, transferables);
   lastGeometryMs = performance.now();
 }
 
 function sendStats(unsolicited = false) {
   if (!wasmPlan) return;
-  const available: string[] = Array.from((wasmPlan as any).series() as any) as string[];
+  const plan = wasmPlan;
+  const available: string[] = Array.from(plan.series() as string[]);
 
   const sumAll = (series: string): number => {
     if (!available.includes(series)) return 0;
-    return (Array.from((wasmPlan as any).all_part_totals(series) as any) as number[]).reduce((a, b) => a + b, 0);
+    return Array.from(plan.all_part_totals(series) as number[]).reduce((a, b) => a + b, 0);
   };
 
   // Region stats
@@ -124,7 +128,7 @@ function sendStats(unsolicited = false) {
 
   // Per-district stats
   const populations: number[] = available.includes(`${censusSeries}_Total`)
-    ? Array.from((wasmPlan as any).district_totals(`${censusSeries}_Total`) as any) as number[]
+    ? Array.from(wasmPlan.district_totals(`${censusSeries}_Total`) as number[])
     : [];
 
   // With the unassigned district locked, its blocks are out of every district, so districts
@@ -134,23 +138,23 @@ function sendStats(unsolicited = false) {
   const ideal = districtedPop > 0 && populations.length > 0 ? districtedPop / populations.length : 0;
 
   const demVotes: number[] | null = available.includes(`${electionSeries}_Dem`)
-    ? Array.from((wasmPlan as any).district_totals(`${electionSeries}_Dem`) as any) as number[] : null;
+    ? Array.from(wasmPlan.district_totals(`${electionSeries}_Dem`) as number[]) : null;
   const repVotes: number[] | null = available.includes(`${electionSeries}_Rep`)
-    ? Array.from((wasmPlan as any).district_totals(`${electionSeries}_Rep`) as any) as number[] : null;
+    ? Array.from(wasmPlan.district_totals(`${electionSeries}_Rep`) as number[]) : null;
   const landM2: number[] | null = available.includes('land_m2')
-    ? Array.from((wasmPlan as any).district_totals('land_m2') as any) as number[] : null;
+    ? Array.from(wasmPlan.district_totals('land_m2') as number[]) : null;
   const presTotal: number[] | null = available.includes(`${electionSeries}_Total`)
-    ? Array.from((wasmPlan as any).district_totals(`${electionSeries}_Total`) as any) as number[] : null;
+    ? Array.from(wasmPlan.district_totals(`${electionSeries}_Total`) as number[]) : null;
   const vapCol = vapColumn();
   const vap20: number[] | null = available.includes(vapCol)
-    ? Array.from((wasmPlan as any).district_totals(vapCol) as any) as number[] : null;
+    ? Array.from(wasmPlan.district_totals(vapCol) as number[]) : null;
 
   const ethnicGroups = ['White', 'Black', 'Hispanic', 'Asian', 'Native', 'Pacific'] as const;
   const ethnicTotals: Record<string, number[] | null> = {};
   for (const g of ethnicGroups) {
     const col = `${censusSeries}_${g}`;
     ethnicTotals[g] = available.includes(col)
-      ? Array.from((wasmPlan as any).district_totals(col) as any) as number[]
+      ? Array.from(wasmPlan.district_totals(col) as number[])
       : null;
   }
 
@@ -183,16 +187,16 @@ function sendStats(unsolicited = false) {
   let unassignedBlocks = 0;
   for (const d of wasmPlan.assignments_u32()) if (d === 0) unassignedBlocks++;
 
-  (self as any).postMessage({ type: 'stats', districtStats, regionStats, lockedDistricts, unassignedBlocks, unsolicited });
+  ctx.postMessage({ type: 'stats', districtStats, regionStats, lockedDistricts, unassignedBlocks, unsolicited });
 }
 
 /// Answer an out-of-band request: run `handler` and post its result (or error) tagged with `id`.
 function respond(id: number, handler: () => { result: unknown; transfer?: ArrayBuffer[] }) {
   try {
     const { result, transfer = [] } = handler();
-    (self as any).postMessage({ type: 'response', id, result }, transfer);
+    ctx.postMessage({ type: 'response', id, result }, transfer);
   } catch (err) {
-    (self as any).postMessage({ type: 'response', id, error: String(err) });
+    ctx.postMessage({ type: 'response', id, error: String(err) });
   }
 }
 
@@ -275,7 +279,7 @@ self.onmessage = async (e: MessageEvent) => {
       wasmMap = new WasmMap(msg.packFiles);
       // Pack bytes are now in WASM linear memory; drop JS references so GC can
       // reclaim the ~1 GB of JS ArrayBuffers before Plan allocation begins.
-      for (const key in msg.packFiles) delete (msg.packFiles as any)[key];
+      for (const key in msg.packFiles) delete msg.packFiles[key];
       wasmPlan = new WasmPlan(wasmMap, msg.numDistricts);
       lastGeometryMs = 0;
 
@@ -293,7 +297,7 @@ self.onmessage = async (e: MessageEvent) => {
 
       sendStats();
       log('[Worker] Ready');
-      (self as any).postMessage(
+      ctx.postMessage(
         { type: 'ready', geoIdIndex, unitNames, blockParents, seriesNames },
         Object.values(blockParents).map(a => a.buffer),
       );
@@ -304,7 +308,7 @@ self.onmessage = async (e: MessageEvent) => {
       wasmPlan = new WasmPlan(wasmMap, msg.numDistricts);
       lastGeometryMs = 0;
       const emptyAssignments = new Uint32Array(wasmPlan.assignments_u32());
-      (self as any).postMessage({ type: 'assignments', data: emptyAssignments, done: true }, [emptyAssignments.buffer]);
+      ctx.postMessage({ type: 'assignments', data: emptyAssignments, done: true }, [emptyAssignments.buffer]);
       sendStats();
 
     } else if (msg.type === 'randomize') {
@@ -315,7 +319,7 @@ self.onmessage = async (e: MessageEvent) => {
       log('[Worker] Randomize done');
 
       const assignments = new Uint32Array(wasmPlan.assignments_u32());
-      (self as any).postMessage({ type: 'assignments', data: assignments, done: true }, [assignments.buffer]);
+      ctx.postMessage({ type: 'assignments', data: assignments, done: true }, [assignments.buffer]);
       sendGeometries();
       sendStats();
 
@@ -323,11 +327,11 @@ self.onmessage = async (e: MessageEvent) => {
       if (!wasmPlan) throw new Error('Worker not initialized');
 
       log('[Worker] Randomizing (minimize county splits)...');
-      (wasmPlan as any).randomize_minimize_county_splits(msg.series);
+      wasmPlan.randomize_minimize_county_splits(msg.series);
       log('[Worker] Randomize done');
 
       const assignments = new Uint32Array(wasmPlan.assignments_u32());
-      (self as any).postMessage({ type: 'assignments', data: assignments, done: true }, [assignments.buffer]);
+      ctx.postMessage({ type: 'assignments', data: assignments, done: true }, [assignments.buffer]);
       sendGeometries();
       sendStats();
 
@@ -346,7 +350,7 @@ self.onmessage = async (e: MessageEvent) => {
 
         const done = converged || iter >= maxIter;
         const assignments = new Uint32Array(wasmPlan.assignments_u32());
-        (self as any).postMessage({ type: 'assignments', data: assignments, done }, [assignments.buffer]);
+        ctx.postMessage({ type: 'assignments', data: assignments, done }, [assignments.buffer]);
 
         if (done || performance.now() - lastGeometryMs >= GEOMETRY_UPDATE_INTERVAL_MS) {
           sendGeometries();
@@ -370,17 +374,17 @@ self.onmessage = async (e: MessageEvent) => {
     } else if (msg.type === 'equalize-exact') {
       if (!wasmPlan) throw new Error('Worker not initialized');
       log('[Worker] Running exact equalization...');
-      const blocksMoved: number = (wasmPlan as any).equalize_exact(msg.series);
+      const blocksMoved: number = wasmPlan.equalize_exact(msg.series);
       log(`[Worker] Exact equalization complete: ${blocksMoved} block(s) moved`);
       const assignments = new Uint32Array(wasmPlan.assignments_u32());
-      (self as any).postMessage({ type: 'assignments', data: assignments, done: true }, [assignments.buffer]);
+      ctx.postMessage({ type: 'assignments', data: assignments, done: true }, [assignments.buffer]);
       sendGeometries();
       sendStats();
 
     } else if (msg.type === 'debug-equalization-graph') {
       if (!wasmPlan) throw new Error('Worker not initialized');
       log('[Worker] Building equalization graph...');
-      const summary: string = (wasmPlan as any).equalize_exact_debug(msg.series);
+      const summary: string = wasmPlan.equalize_exact_debug(msg.series);
       log(`[Worker] ${summary}`);
       sendStats();
 
@@ -395,17 +399,17 @@ self.onmessage = async (e: MessageEvent) => {
       for (const district of wasmPlan.locked_districts()) wasmPlan.set_district_locked(district, false);
       wasmPlan.set_assignments_u32(msg.data);
       const setAssignments = new Uint32Array(wasmPlan.assignments_u32());
-      (self as any).postMessage({ type: 'assignments', data: setAssignments, done: true }, [setAssignments.buffer]);
+      ctx.postMessage({ type: 'assignments', data: setAssignments, done: true }, [setAssignments.buffer]);
       sendGeometries();
       sendStats();
 
     } else if (msg.type === 'assign-unit') {
       if (!wasmPlan) throw new Error('Worker not initialized');
-      (wasmPlan as any).assign_unit(msg.layer, msg.geoId, msg.district);
+      wasmPlan.assign_unit(msg.layer, msg.geoId, msg.district);
       // done: false — incremental update for feature-state display only; does not
       // trigger assignmentsRef / districtCounts recalculation on the main thread.
       const unitAssignments = new Uint32Array(wasmPlan.assignments_u32());
-      (self as any).postMessage({ type: 'assignments', data: unitAssignments, done: false }, [unitAssignments.buffer]);
+      ctx.postMessage({ type: 'assignments', data: unitAssignments, done: false }, [unitAssignments.buffer]);
       sendGeometries();
       sendStats();
 
@@ -417,12 +421,12 @@ self.onmessage = async (e: MessageEvent) => {
 
       // Phase 1: temperature tuning (blocking, ~10-20 batches)
       log('[Worker] Annealing: tuning temperature...');
-      let temperature: number = (wasmPlan as any).anneal_tune_temp_from_json(msg.configJson);
+      let temperature: number = wasmPlan.anneal_tune_temp_from_json(msg.configJson);
       log(`[Worker] Tuned temperature: ${temperature}`);
 
       // Send intermediate state after tuning so the map updates
       const tuneAssignments = new Uint32Array(wasmPlan.assignments_u32());
-      (self as any).postMessage({ type: 'assignments', data: tuneAssignments, done: false }, [tuneAssignments.buffer]);
+      ctx.postMessage({ type: 'assignments', data: tuneAssignments, done: false }, [tuneAssignments.buffer]);
       sendGeometries();
       await new Promise<void>(r => setTimeout(r, 0));
 
@@ -430,7 +434,7 @@ self.onmessage = async (e: MessageEvent) => {
       let itersSinceChange = 0;
       while (true) {
         const result: { new_temp: number; avg_prob: number; any_accepted: boolean } =
-          (wasmPlan as any).anneal_chunk_from_json(msg.configJson, temperature);
+          wasmPlan.anneal_chunk_from_json(msg.configJson, temperature);
         temperature = result.new_temp;
 
         if (result.any_accepted) { itersSinceChange = 0; }
@@ -438,7 +442,7 @@ self.onmessage = async (e: MessageEvent) => {
 
         const done = itersSinceChange >= earlyStopIters;
         const coolAssignments = new Uint32Array(wasmPlan.assignments_u32());
-        (self as any).postMessage({ type: 'assignments', data: coolAssignments, done }, [coolAssignments.buffer]);
+        ctx.postMessage({ type: 'assignments', data: coolAssignments, done }, [coolAssignments.buffer]);
         sendGeometries();
         if (done) sendStats();
 
@@ -457,9 +461,9 @@ self.onmessage = async (e: MessageEvent) => {
       if (!wasmPlan) throw new Error('Worker not initialized');
       // Single Rust call processes all geo_ids in one block-table pass; geometry/stats
       // are recomputed once at the end instead of once per unit.
-      (wasmPlan as any).assign_units_batch(msg.layer, msg.geoIds, msg.district);
+      wasmPlan.assign_units_batch(msg.layer, msg.geoIds, msg.district);
       const batchAssignments = new Uint32Array(wasmPlan.assignments_u32());
-      (self as any).postMessage({ type: 'assignments', data: batchAssignments, done: true }, [batchAssignments.buffer]);
+      ctx.postMessage({ type: 'assignments', data: batchAssignments, done: true }, [batchAssignments.buffer]);
       sendGeometries();
       sendStats();
     }

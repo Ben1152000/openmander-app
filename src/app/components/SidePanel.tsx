@@ -156,9 +156,13 @@ export function SidePanel(props: SidePanelProps) {
     activeTabRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
   }, [activeTab]);
 
-  useEffect(() => {
+  // Clear the log when a new map or plan is loaded (reset during render, not in an effect).
+  const logsKey = `${loadedState}:${numDistricts}`;
+  const [prevLogsKey, setPrevLogsKey] = useState(logsKey);
+  if (logsKey !== prevLogsKey) {
+    setPrevLogsKey(logsKey);
     setConsoleLogs([]);
-  }, [loadedState, numDistricts]);
+  }
 
   useEffect(() => {
     const MAX = 500;

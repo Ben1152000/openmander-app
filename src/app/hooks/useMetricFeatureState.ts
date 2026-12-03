@@ -16,7 +16,7 @@
  */
 
 import { useEffect } from 'react';
-import type { Map as MaplibreMap } from 'maplibre-gl';
+import type { Map as MaplibreMap, ExpressionSpecification } from 'maplibre-gl';
 import type { MutableRefObject } from 'react';
 import {
   PARTISAN_UNIT_RAMP, ETHNICITY_COLOR_RANGE, SCALAR_COLOR_RAMPS,
@@ -73,7 +73,7 @@ export function useMetricFeatureState(params: {
     // ── Shared: feature-state fill expression ─────────────────────────────────
 
     let metricStateKey: string;
-    let metricExpr: any;
+    let metricExpr: ExpressionSpecification;
 
     if (districtColorMetric === 'partisan') {
       metricStateKey = 'partisanLean';

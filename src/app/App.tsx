@@ -24,8 +24,10 @@ import { useMapLayers } from './hooks/useMapLayers';
 import { usePaintHandlers } from './hooks/usePaintHandlers';
 import { useVisualizationPaint } from './hooks/useVisualizationPaint';
 import { useMetricFeatureState } from './hooks/useMetricFeatureState';
-import { WorkerPlan } from '@/workers/workerPlan';
+import { WorkerPlan, type DistrictStat, type RegionStats, type WorkerPlanCallbacks } from '@/workers/workerPlan';
 import { availableSeries, columnsFor, electionSeriesLabel, censusSeriesLabel } from '@/app/lib/unitData';
+
+type DistrictColorMetric = 'default' | 'deviation' | 'partisan' | ScalarMetric | EthnicityMetric | EthStatusMetric;
 
 // How many zoom levels before the VTD→block threshold to start prefetching the block layer.
 const BLOCK_PRELOAD_RANGE = 0.5;
@@ -134,7 +136,7 @@ export default function App() {
   useEffect(() => {
     if (activeDistrict === 0 && drawingTool === 'paint') setDrawingTool('erase');
     if (activeDistrict !== 0 && drawingTool === 'erase') setDrawingTool('paint');
-  }, [activeDistrict]);
+  }, [activeDistrict]); // eslint-disable-line react-hooks/exhaustive-deps -- only react to district changes, not tool changes
 
   const handleDrawingToolChange = (tool: DrawingTool) => {
     if (tool === 'erase' && activeDistrict !== 0) {
@@ -155,7 +157,7 @@ export default function App() {
   const visualizationModeRef = useRef<'districts' | 'map'>('districts');
 
   // District table color metric
-  const [districtColorMetric, setDistrictColorMetric] = useState<'default' | 'deviation' | 'partisan' | ScalarMetric | EthnicityMetric | EthStatusMetric>('default');
+  const [districtColorMetric, setDistrictColorMetric] = useState<DistrictColorMetric>('default');
   const districtColorMetricRef = useRef<string>('default');
   districtColorMetricRef.current = districtColorMetric;
 
@@ -191,8 +193,8 @@ export default function App() {
   const planRef = useRef<WorkerPlan | null>(null);
   const workerReadyRef = useRef(false);
   // Refs so WorkerPlan callbacks always call the latest hook-provided functions.
-  const applyWorkerGeometriesRef = useRef<((items: any[], dem: number[] | null, rep: number[] | null) => void) | null>(null);
-  const applyWorkerStatsRef = useRef<((ds: any[], rs: any) => void) | null>(null);
+  const applyWorkerGeometriesRef = useRef<WorkerPlanCallbacks['onGeometries'] | null>(null);
+  const applyWorkerStatsRef = useRef<((ds: DistrictStat[], rs: RegionStats) => void) | null>(null);
   // Latest column request; older responses are ignored so a fast series switch can't be overwritten.
   const columnsRequestRef = useRef(0);
   // Bumped when unit data columns arrive so tooltips re-render with the new values.
@@ -250,7 +252,7 @@ export default function App() {
     }
     setActiveLayer(targetLayer);
     setCurrentLayer(targetLayer);
-  }, [layerOverride, mapInitialized, sourcesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [layerOverride, mapInitialized, sourcesVersion]);  
 
   // Imperatively update unit outline opacity when the showOutlines toggle changes.
   useEffect(() => {
@@ -263,14 +265,14 @@ export default function App() {
       const lineOpacity = !isActive || !showOutlines ? 0 : OUTLINE_OPACITY;
       map.setPaintProperty(`units-${name}-line`, 'line-opacity', lineOpacity);
     }
-  }, [showOutlines, mapInitialized, sourcesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showOutlines, mapInitialized, sourcesVersion]);  
 
   // Auto-clear layer override when the user zooms out past a layer's minimum zoom.
   useEffect(() => {
     if (!layerOverride || Object.keys(layerZoomRanges).length === 0) return;
     const range = layerZoomRanges[layerOverride];
     if (range && (currentZoom < range.minzoom || currentZoom > range.maxzoom)) setLayerOverride(null);
-  }, [currentZoom, layerZoomRanges, layerOverride]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentZoom, layerZoomRanges, layerOverride]);  
 
   // Paint/erase click handlers
   usePaintHandlers({
@@ -302,7 +304,7 @@ export default function App() {
       }
     };
 
-    const onMove = (e: any) => {
+    const onMove = (e: maplibregl.MapLayerMouseEvent) => {
       const district = e.features?.[0]?.properties?.district as number | undefined;
       if (district == null) return;
       if (district !== hoveredId) {
@@ -315,7 +317,7 @@ export default function App() {
     };
     const onLeave = () => { clearDistrictHover(); isDistrictHoveredRef.current = false; setHoverDistrict(null); };
 
-    const onClick = (e: any) => {
+    const onClick = (e: maplibregl.MapLayerMouseEvent) => {
       const district = e.features?.[0]?.properties?.district as number | undefined;
       if (district == null) return;
       setActiveDistrict(district);
@@ -343,7 +345,7 @@ export default function App() {
       isDistrictHoveredRef.current = false;
       setHoverDistrict(null);
     };
-  }, [drawingTool, visualizationMode, mapInitialized]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [drawingTool, visualizationMode, mapInitialized]);  
 
   // Visualization paint (district overlay + base layer coloring)
   useVisualizationPaint({
@@ -358,7 +360,7 @@ export default function App() {
     mapInitialized: mapInitialized && districtColorMetric !== 'default' && districtColorMetric !== 'deviation',
     sourcesVersion,
     visualizationMode,
-    districtColorMetric: districtColorMetric as any,
+    districtColorMetric: districtColorMetric as Exclude<DistrictColorMetric, 'default' | 'deviation'>,
     currentLayer,
     blockAssignmentsRef,
     unitDataRef,
@@ -491,7 +493,7 @@ export default function App() {
 
     // Suppress noisy MapLibre WebGL texture warnings (harmless deprecation notices)
     const origWarn = console.warn.bind(console);
-    console.warn = (...args: any[]) => {
+    console.warn = (...args: unknown[]) => {
       if (typeof args[0] === 'string' && args[0].includes('Alpha-premult')) return;
       origWarn(...args);
     };
@@ -505,7 +507,7 @@ export default function App() {
       antialias: true,
       fadeDuration: 0,
       pixelRatio: window.devicePixelRatio || 1,
-    } as any);
+    } as maplibregl.MapOptions);
     mapRef.current = map;
 
     map.on('load', () => {
@@ -777,7 +779,7 @@ export default function App() {
     onClearAssignments: handleClearAssignments,
     districtColorMetric,
     onDistrictColorMetricChange: (m: string) => {
-      setDistrictColorMetric(m as any);
+      setDistrictColorMetric(m as DistrictColorMetric);
       setShowOutlines(m === 'default' || m === 'deviation');
     },
     districtStats,
@@ -838,7 +840,7 @@ export default function App() {
           x={hoverUnit.x}
           y={hoverUnit.y}
           districtColorMetric={districtColorMetric}
-          unitDataRef={unitDataRef}
+          store={unitDataRef.current}
         />
       )}
       <MapToolbar
@@ -849,7 +851,7 @@ export default function App() {
         onVisualizationModeChange={(mode) => setVisualizationMode(mode as 'districts' | 'map')}
         districtColorMetric={districtColorMetric}
         onDistrictColorMetricChange={(m) => {
-          setDistrictColorMetric(m as any);
+          setDistrictColorMetric(m as DistrictColorMetric);
           setShowOutlines(m === 'default' || m === 'deviation');
         }}
         layerOverride={layerOverride}

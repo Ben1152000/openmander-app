@@ -1,3 +1,4 @@
+import type { ExpressionSpecification } from 'maplibre-gl';
 import type { EthnicityMetric, ScalarMetric } from './metrics';
 
 // --- Unit outline style ---
@@ -223,8 +224,8 @@ export const ETH_COLORS: Record<number, string> = {
 };
 
 // Generated from ETH_COLORS — no need to maintain separately.
-export const ETH_COLOR_EXPR: any[] = [
+export const ETH_COLOR_EXPR = [
   'match', ['feature-state', 'eth_cat'],
   ...Object.entries(ETH_COLORS).flatMap(([k, v]) => [Number(k), v]),
   '#D8D8D8',
-];
+] as ExpressionSpecification;

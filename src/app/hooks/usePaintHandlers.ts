@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { Map } from 'maplibre-gl';
+import type { Map, MapLayerMouseEvent, MapMouseEvent } from 'maplibre-gl';
 import type { MutableRefObject, Dispatch, SetStateAction } from 'react';
 import type { DrawingTool } from '@/app/components/MapToolbar';
 
@@ -53,7 +53,7 @@ export function usePaintHandlers(params: {
 
       const lastHoverRef = { current: null as { geoId: string; index: number } | null };
 
-      const pointerMouseMove = (e: any) => {
+      const pointerMouseMove = (e: MapLayerMouseEvent) => {
         map.getCanvas().style.cursor = 'default';
         const featureId = e.features?.[0]?.id;
         if (featureId == null) return;
@@ -70,7 +70,7 @@ export function usePaintHandlers(params: {
           map.setFeatureState({ source: sourceId, sourceLayer: currentLayer, id: featureId }, { hover: true });
         }
 
-        const index = parseInt((e.features?.[0] as any)?.properties?.index);
+        const index = parseInt(e.features?.[0]?.properties?.index);
         const geoId = geoIdByIndexRef.current[currentLayer]?.[index];
         if (geoId) {
           lastHoverRef.current = { geoId, index };
@@ -146,7 +146,7 @@ export function usePaintHandlers(params: {
         boxHighlighted.clear();
       };
 
-      const boxMouseDown = (e: any) => {
+      const boxMouseDown = (e: MapMouseEvent) => {
         if (e.originalEvent?.button !== 0) return;
         e.preventDefault();
         isSelecting = true;
@@ -156,7 +156,7 @@ export function usePaintHandlers(params: {
         updateOverlay(startX, startY);
       };
 
-      const boxMouseMove = (e: any) => {
+      const boxMouseMove = (e: MapMouseEvent) => {
         if (!isSelecting) return;
         const x = e.point.x, y = e.point.y;
         updateOverlay(x, y);
@@ -183,7 +183,7 @@ export function usePaintHandlers(params: {
         }
       };
 
-      const boxMouseUp = (e: any) => {
+      const boxMouseUp = (e: MapMouseEvent) => {
         if (!isSelecting) return;
         isSelecting = false;
         overlay.style.display = 'none';
@@ -282,15 +282,15 @@ export function usePaintHandlers(params: {
       }
     };
 
-    const getFeatureInfo = (e: any): { featureId: string | number; geoId: string } | null => {
+    const getFeatureInfo = (e: MapLayerMouseEvent): { featureId: string | number; geoId: string } | null => {
       const featureId = e.features?.[0]?.id;
-      const index = (e.features?.[0] as any)?.properties?.index;
+      const index = e.features?.[0]?.properties?.index;
       const geoId = geoIdByIndexRef.current[currentLayer]?.[parseInt(index)];
       if (featureId == null || !geoId) return null;
       return { featureId, geoId };
     };
 
-    const handleMouseDown = (e: any) => {
+    const handleMouseDown = (e: MapLayerMouseEvent) => {
       if (drawingTool === 'pan' || automationRunning) return;
       // Prevent map drag when painting
       e.preventDefault();
@@ -308,7 +308,7 @@ export function usePaintHandlers(params: {
       applyPaint(info.featureId, info.geoId);
     };
 
-    const handleMouseMove = (e: any) => {
+    const handleMouseMove = (e: MapLayerMouseEvent) => {
       if (drawingTool === 'paint') map.getCanvas().style.cursor = 'crosshair';
       else if (drawingTool === 'erase') map.getCanvas().style.cursor = 'cell';
       else map.getCanvas().style.cursor = 'pointer';

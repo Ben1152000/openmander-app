@@ -53,7 +53,7 @@ export class WorkerPlan {
 
   // Out-of-band requests, keyed by request id.
   private nextRequestId = 1;
-  private requests = new Map<number, { resolve: (result: any) => void; reject: (e: Error) => void }>();
+  private requests = new Map<number, { resolve: (result: unknown) => void; reject: (e: Error) => void }>();
 
   constructor(worker: Worker, callbacks: WorkerPlanCallbacks) {
     this.worker = worker;
@@ -156,7 +156,7 @@ export class WorkerPlan {
   private request<T>(msg: object): Promise<T> {
     const id = this.nextRequestId++;
     return new Promise((resolve, reject) => {
-      this.requests.set(id, { resolve, reject });
+      this.requests.set(id, { resolve: (result) => resolve(result as T), reject });
       this.worker.postMessage({ ...msg, id });
     });
   }

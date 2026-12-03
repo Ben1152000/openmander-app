@@ -1,4 +1,4 @@
-import { Fragment, type MutableRefObject } from 'react';
+import { Fragment } from 'react';
 import { createPortal } from 'react-dom';
 import type { EthnicityMetric } from '@/app/constants/metrics';
 import { ETHNICITY_METRICS, ethCatFullLabel } from '@/app/constants/metrics';
@@ -14,7 +14,7 @@ interface UnitTooltipProps {
   x: number;
   y: number;
   districtColorMetric: string;
-  unitDataRef: MutableRefObject<UnitDataStore>;
+  store: UnitDataStore;
 }
 
 type Row = { label: string; count: string; pct?: string; color?: string; bold?: boolean };
@@ -33,8 +33,7 @@ function fmt(n: number, decimals = 0): string {
   return n.toLocaleString(undefined, { maximumFractionDigits: decimals, minimumFractionDigits: decimals });
 }
 
-export function UnitTooltip({ geoId, layer, index, x, y, districtColorMetric, unitDataRef }: UnitTooltipProps) {
-  const store = unitDataRef.current;
+export function UnitTooltip({ geoId, layer, index, x, y, districtColorMetric, store }: UnitTooltipProps) {
   const name = store.names[layer]?.[index];
   const v = unitValues(store, layer, index);
   const population = v.population;
