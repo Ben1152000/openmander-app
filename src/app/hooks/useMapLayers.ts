@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
-import type { Map } from 'maplibre-gl';
+import type {
+  Map, ExpressionSpecification, FillLayerSpecification, LineLayerSpecification, VectorSourceSpecification, VectorTileSource,
+} from 'maplibre-gl';
 import type { MutableRefObject } from 'react';
-import { STATE_CONFIGS, getLayerForZoom } from '@/app/constants/config';
-import { districtColor } from '@/app/constants/colors';
+import { type StateConfig, getLayerForZoom } from '@/app/constants/config';
+import { districtColor, OUTLINE_WIDTH } from '@/app/constants/colors';
 
 const ALL_LAYERS = ['state', 'county', 'tract', 'group', 'vtd', 'block'];
 
@@ -11,17 +13,18 @@ export function useMapLayers(params: {
   mapInitialized: boolean;
   pmtilesBufferReady: boolean;
   loadedState: string;
+  loadedConfig: StateConfig | undefined;
   setLoadingStatus: (s: string) => void;
   setSourcesVersion: React.Dispatch<React.SetStateAction<number>>;
   loadedSourcesRef: MutableRefObject<Set<string>>;
   workerReadyRef: MutableRefObject<boolean>;
 }) {
-  const { mapRef, mapInitialized, pmtilesBufferReady, loadedState, setLoadingStatus, setSourcesVersion, loadedSourcesRef, workerReadyRef } = params;
+  const { mapRef, mapInitialized, pmtilesBufferReady, loadedState, loadedConfig, setLoadingStatus, setSourcesVersion, loadedSourcesRef, workerReadyRef } = params;
 
   // Immediately clear layers and pan to the new state when loadedState changes.
   useEffect(() => {
     if (!mapRef.current || !mapInitialized) return;
-    const config = STATE_CONFIGS[loadedState];
+    const config = loadedConfig;
     if (!config) return;
 
     const map = mapRef.current;
@@ -36,14 +39,14 @@ export function useMapLayers(params: {
     if (map.getSource(sourceId)) map.removeSource(sourceId);
     loadedSourcesRef.current.delete('all');
 
-    map.fitBounds(config.bounds, { animate: false, padding: 40 });
+    map.fitBounds(config.bounds, { animate: false, padding: { top: 80, right: 32, bottom: 32, left: 32 } });
   }, [mapInitialized, loadedState]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!mapRef.current || !mapInitialized || !pmtilesBufferReady) return;
-    const config = STATE_CONFIGS[loadedState];
+    const config = loadedConfig;
     if (!config) return;
-
+ 
     const map = mapRef.current;
     const sourceId = 'units-all';
 
@@ -61,9 +64,9 @@ export function useMapLayers(params: {
         // lost whenever a tile is evicted from the tile cache and must be re-set on
         // every pan/zoom. With promoteId, states survive tile reload automatically.
         promoteId: 'index',
-      } as any);
+      } as VectorSourceSpecification);
 
-      const fillPaint: any = {
+      const fillPaint: FillLayerSpecification['paint'] = {
         'fill-color': [
           'case',
           ['!=', ['feature-state', 'partisanLean'], null],
@@ -71,15 +74,15 @@ export function useMapLayers(params: {
             -1, '#ff0000', -0.5, '#ff8080', 0, '#e8e8e8', 0.5, '#8080ff', 1, '#0000ff'],
           ['match', ['feature-state', 'district'],
             ...Array.from({ length: 50 }, (_, i) => [i + 1, districtColor(i)]).flat(),
-            'rgba(0,0,0,0)'],
+            'rgba(0,0,0,0)'] as ExpressionSpecification,
         ],
         'fill-opacity': 0,
         'fill-opacity-transition': { duration: 0 },
         'fill-antialias': true,
       };
 
-      const linePaint: any = {
-        'line-width': 1.0,
+      const linePaint: LineLayerSpecification['paint'] = {
+        'line-width': OUTLINE_WIDTH,
         'line-color': 'rgba(0,0,0,0.7)',
         'line-opacity': 0,
         'line-opacity-transition': { duration: 0 },
@@ -87,7 +90,7 @@ export function useMapLayers(params: {
         'line-blur': 0.5,
       };
 
-      const lineLayout: any = { 'line-cap': 'round', 'line-join': 'round' };
+      const lineLayout: LineLayerSpecification['layout'] = { 'line-cap': 'round', 'line-join': 'round' };
       const initialLayer = getLayerForZoom(map.getZoom());
 
       for (const name of ALL_LAYERS) {
@@ -99,7 +102,7 @@ export function useMapLayers(params: {
         map.addLayer({ id: `units-${name}-hover`, type: 'fill', source: sourceId, 'source-layer': name,
           paint: {
             'fill-color': '#000000',
-            'fill-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.25, 0] as any,
+            'fill-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.25, 0] as ExpressionSpecification,
             'fill-opacity-transition': { duration: 0 },
           },
         });
@@ -114,7 +117,7 @@ export function useMapLayers(params: {
       loadedSourcesRef.current.add('all');
       setSourcesVersion(v => v + 1);
 
-      (map.getSource(sourceId) as any).on('error', () => setLoadingStatus('Error loading geometry layers'));
+      map.getSource<VectorTileSource>(sourceId)!.on('error', () => setLoadingStatus('Error loading geometry layers'));
       map.once('idle', () => { if (workerReadyRef.current) setLoadingStatus(''); });
     } catch (err) {
       console.error('Failed to add PMTiles source:', err);

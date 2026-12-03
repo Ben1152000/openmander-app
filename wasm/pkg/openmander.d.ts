@@ -5,6 +5,11 @@ export class WasmMap {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Values of one data series for every unit in a layer, in index order.
+     * Returns `undefined` if the series does not exist.
+     */
+    column(layer: string | null | undefined, series: string): Float64Array | undefined;
+    /**
      * Return geo_ids in index order for every layer, as a JSON string.
      * Shape: `{"block": ["geo1", "geo2", ...], "county": [...], ...}`
      * Used by the plan worker to populate geoIdByIndex immediately on ready,
@@ -21,6 +26,15 @@ export class WasmMap {
      */
     constructor(files: any);
     /**
+     * For each unit in `child`, the index of its parent unit in `parent`
+     * (0xFFFFFFFF if none).
+     */
+    parent_indices(child: string, parent: string): Uint32Array;
+    /**
+     * Names of all numeric data series in a layer (sorted), as a JS string array.
+     */
+    series_names(layer?: string | null): any;
+    /**
      * Export layer geometries as GeoJSON FeatureCollection.
      * Returns GeoJSON as a JavaScript object.
      * bounds: Optional bounding box [min_lon, min_lat, max_lon, max_lat] to filter features.
@@ -31,6 +45,10 @@ export class WasmMap {
      * Returns SVG XML string (UI can set innerHTML or create Blob).
      */
     to_svg(layer?: string | null, series?: string | null): string;
+    /**
+     * Human-readable unit names for a layer, in index order, as a JS string array.
+     */
+    unit_names(layer?: string | null): any;
 }
 
 export class WasmPlan {
@@ -115,7 +133,8 @@ export class WasmPlan {
     equalize(series: string, tolerance: number, max_iter: number): void;
     /**
      * Perform exact population equalization using ILP block swaps.
-     * Returns the number of blocks moved.
+     * Returns the number of blocks moved (fallback edge count is not
+     * exposed in the WASM binding).
      */
     equalize_exact(series: string): number;
     /**
@@ -130,8 +149,13 @@ export class WasmPlan {
     equalize_step(series: string, tolerance: number): boolean;
     /**
      * Load assignments from CSV *text* (browser has no file paths).
+     * Accepts full block assignments and prefix-compressed files.
      */
     load_csv_text(csv: string): void;
+    /**
+     * The locked districts, in ascending order (0 = unassigned).
+     */
+    locked_districts(): Uint32Array;
     constructor(map: WasmMap, num_districts: number);
     num_districts(): number;
     randomize(): void;
@@ -145,11 +169,16 @@ export class WasmPlan {
      * Set assignments from a Uint32Array (index-based).
      */
     set_assignments_u32(arr: Uint32Array): void;
+    /**
+     * Lock or unlock a district (0 = unassigned). While locked, no blocks can be added to or
+     * removed from it, and optimization algorithms leave it unchanged.
+     */
+    set_district_locked(district: number, locked: boolean): void;
     tabu_balance(series: string, max_iter: number, tabu_tenure: number, boundary_factor: number, candidates_per_iter: number): void;
     /**
-     * Export CSV as *text*.
+     * Export CSV as *text*. With `compress`, writes `geo_id_prefix,district` rows.
      */
-    to_csv_text(): string;
+    to_csv_text(compress?: boolean | null): string;
     /**
      * Export layer geometries as GeoJSON FeatureCollection with district assignments.
      * Returns GeoJSON as a JavaScript object.
@@ -186,6 +215,7 @@ export interface InitOutput {
     readonly wasmplan_equalize_exact_debug: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmplan_equalize_step: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly wasmplan_load_csv_text: (a: number, b: number, c: number) => [number, number];
+    readonly wasmplan_locked_districts: (a: number) => any;
     readonly wasmplan_new: (a: number, b: number) => [number, number, number];
     readonly wasmplan_num_districts: (a: number) => number;
     readonly wasmplan_randomize: (a: number) => [number, number];
@@ -193,16 +223,21 @@ export interface InitOutput {
     readonly wasmplan_recombine: (a: number, b: number, c: number) => [number, number];
     readonly wasmplan_series: (a: number) => [number, number, number];
     readonly wasmplan_set_assignments_u32: (a: number, b: any) => [number, number];
+    readonly wasmplan_set_district_locked: (a: number, b: number, c: number) => [number, number];
     readonly wasmplan_tabu_balance: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
-    readonly wasmplan_to_csv_text: (a: number) => [number, number, number, number];
+    readonly wasmplan_to_csv_text: (a: number, b: number) => [number, number, number, number];
     readonly wasmplan_to_geojson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly init: () => void;
     readonly __wbg_wasmmap_free: (a: number, b: number) => void;
+    readonly wasmmap_column: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly wasmmap_geo_id_index_json: (a: number) => [number, number, number, number];
     readonly wasmmap_layers_present: (a: number) => [number, number, number];
     readonly wasmmap_new: (a: any) => [number, number, number];
+    readonly wasmmap_parent_indices: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly wasmmap_series_names: (a: number, b: number, c: number) => [number, number, number];
     readonly wasmmap_to_geojson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly wasmmap_to_svg: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly init: () => void;
+    readonly wasmmap_unit_names: (a: number, b: number, c: number) => [number, number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;

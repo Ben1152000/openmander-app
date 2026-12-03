@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react';
-import type { Map as MaplibreMap } from 'maplibre-gl';
+import type { Map as MaplibreMap, ExpressionSpecification, GeoJSONSource } from 'maplibre-gl';
 import type { MutableRefObject } from 'react';
 import {
   rampColor,
   partisanStepColor, ETHNICITY_COLOR_RANGE, SCALAR_COLOR_RAMPS, DEVIATION_COLOR_RAMP, UNIT_GRAY_FILL,
-  hexToRgb, ETH_COLORS,
+  hexToRgb, ETH_COLORS, OUTLINE_OPACITY,
 } from '@/app/constants/colors';
 import { ETHNICITY_METRICS, ETHNICITY_STAT_KEYS, SCALAR_METRICS, SCALAR_STAT_KEYS, SCALAR_TRANSFORMS, ethCatFromStat } from '@/app/constants/metrics';
 import type { DistrictStat, EthnicityMetric, ScalarMetric, EthStatusMetric } from '@/app/constants/metrics';
@@ -33,12 +33,13 @@ export function useVisualizationPaint(params: {
   districtStats: DistrictStat[] | null;
   currentLayer: string;
   activeLayerRef: MutableRefObject<string>;
+  showOutlinesRef: MutableRefObject<boolean>;
 }) {
   const {
     mapRef, mapInitialized, sourcesVersion,
     visualizationMode, visualizationModeRef, districtColorMetric,
     districtGeoJson, districtStats, currentLayer,
-    activeLayerRef,
+    activeLayerRef, showOutlinesRef,
   } = params;
 
   // Stable refs for district layers, managed entirely within this effect
@@ -71,11 +72,11 @@ export function useVisualizationPaint(params: {
       if (!map.getSource(districtSourceId)) {
         map.addSource(districtSourceId, { type: 'geojson', data: districtGeoJson });
         map.addLayer({ id: 'district-boundaries-fill', type: 'fill', source: districtSourceId,
-          paint: { 'fill-color': DISTRICT_FILL_COLOR_EXPR as any, 'fill-opacity': 0.60 } });
+          paint: { 'fill-color': DISTRICT_FILL_COLOR_EXPR as ExpressionSpecification, 'fill-opacity': 0.60 } });
         map.addLayer({ id: 'district-boundaries-hover', type: 'fill', source: districtSourceId,
           paint: {
             'fill-color': '#000000',
-            'fill-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.25, 0] as any,
+            'fill-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.25, 0] as ExpressionSpecification,
             'fill-opacity-transition': { duration: 0 },
           } });
         map.addLayer({ id: 'district-boundaries-line', type: 'line', source: districtSourceId,
@@ -96,7 +97,7 @@ export function useVisualizationPaint(params: {
         districtLayersAddedRef.current = true;
         districtGeoJsonLoadedRef.current = districtGeoJson;
       } else if (districtGeoJsonLoadedRef.current !== districtGeoJson) {
-        (map.getSource(districtSourceId) as any).setData(districtGeoJson);
+        map.getSource<GeoJSONSource>(districtSourceId)!.setData(districtGeoJson);
         districtGeoJsonLoadedRef.current = districtGeoJson;
       }
 
@@ -120,7 +121,7 @@ export function useVisualizationPaint(params: {
     for (const name of ALL_LAYERS) {
       if (map.getLayer(`units-${name}-fill`)) map.setPaintProperty(`units-${name}-fill`, 'fill-color', paint);
       if (map.getLayer(`units-${name}-line`)) {
-        map.setPaintProperty(`units-${name}-line`, 'line-opacity', name === activeLayerRef.current ? 0.5 : 0);
+        map.setPaintProperty(`units-${name}-line`, 'line-opacity', name === activeLayerRef.current && showOutlinesRef.current ? OUTLINE_OPACITY : 0);
       }
     }
   }, [visualizationMode, districtColorMetric, mapInitialized, districtGeoJson, sourcesVersion, currentLayer]); // eslint-disable-line react-hooks/exhaustive-deps
