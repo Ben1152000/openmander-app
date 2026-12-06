@@ -34,4 +34,6 @@ export function getLayerForZoom(zoom: number, hasVtd = true, zoomOffset = 0): st
 }
 
 /** Default map bounds (Illinois) used before the pack index loads. */
-export const IL_DEFAULT_BOUNDS: [[number, number], [number, number]] = [[-91.513, 36.970], [-87.495, 42.508]];
+// Must match the IL pack's manifest bounds (public/packs.json), which include its Lake Michigan
+// waters; otherwise the view shifts when the IL map is created.
+export const IL_DEFAULT_BOUNDS: [[number, number], [number, number]] = [[-91.513079, 36.970298], [-87.019935, 42.508481]];

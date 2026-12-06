@@ -5,8 +5,8 @@
 // geometries, stats, logs) is delivered via callbacks throughout.
 //
 // Only one operation runs at a time. Concurrent calls are not supported.
-// Exception: getColumns() is answered out of band (matched by request id), so it
-// can run alongside a pending operation.
+// Exceptions: getColumns() and setDistrictLocked() are answered out of band (matched by
+// request id), so they can run alongside a pending operation.
 
 import type { AnnealProgress } from '../lib/optimization';
 import type { PopulationReadiness } from '../lib/population';
@@ -41,7 +41,7 @@ export type ColumnsPayload = Record<string, Record<string, Float64Array>>;
 export type WorkerPlanCallbacks = {
   onAssignments: (data: Uint32Array, done: boolean) => void;
   onGeometries: (items: GeometryItem[], demTotals: number[] | null, repTotals: number[] | null) => void;
-  onStats: (districtStats: DistrictStat[], regionStats: RegionStats, readiness: PopulationReadiness) => void;
+  onStats: (districtStats: DistrictStat[], regionStats: RegionStats, lockedDistricts: number[], unassignedBlocks: number, readiness: PopulationReadiness) => void;
   onReady: (payload: ReadyPayload) => void;
   onLog: (message: string) => void;
   onAnnealProgress: (progress: AnnealProgress) => void;
@@ -57,9 +57,9 @@ export class WorkerPlan {
   private reject: ((err: Error) => void) | null = null;
   private waitingFor: 'ready' | 'stats' | null = null;
 
-  // Out-of-band column requests, keyed by request id.
+  // Out-of-band requests, keyed by request id.
   private nextRequestId = 1;
-  private columnRequests = new Map<number, { resolve: (c: ColumnsPayload) => void; reject: (e: Error) => void }>();
+  private requests = new Map<number, { resolve: (result: unknown) => void; reject: (e: Error) => void }>();
 
   constructor(worker: Worker, callbacks: WorkerPlanCallbacks) {
     this.worker = worker;
@@ -109,15 +109,15 @@ export class WorkerPlan {
         break;
 
       case 'stats':
-        this.callbacks.onStats(msg.districtStats, msg.regionStats, msg.populationReadiness);
+        this.callbacks.onStats(msg.districtStats, msg.regionStats, msg.lockedDistricts ?? [], msg.unassignedBlocks ?? 0, msg.populationReadiness);
         if (this.waitingFor === 'stats' && !msg.unsolicited) this.settle();
         break;
 
-      case 'columns': {
-        const request = this.columnRequests.get(msg.id);
-        this.columnRequests.delete(msg.id);
+      case 'response': {
+        const request = this.requests.get(msg.id);
+        this.requests.delete(msg.id);
         if (msg.error) request?.reject(new Error(msg.error));
-        else request?.resolve(msg.columns);
+        else request?.resolve(msg.result);
         break;
       }
 
@@ -131,8 +131,8 @@ export class WorkerPlan {
   private handleError = (e: ErrorEvent) => {
     console.error('[Worker] Uncaught error:', e.message, e);
     this.fail(new Error(e.message));
-    for (const request of this.columnRequests.values()) request.reject(new Error(e.message));
-    this.columnRequests.clear();
+    for (const request of this.requests.values()) request.reject(new Error(e.message));
+    this.requests.clear();
   };
 
   private settle() {
@@ -172,13 +172,23 @@ export class WorkerPlan {
     return this.call('stats', { type: 'new-plan', numDistricts });
   }
 
-  /// Fetch data columns for every layer. Missing series are omitted from the result.
-  getColumns(series: string[]): Promise<ColumnsPayload> {
+  /// Send an out-of-band request; resolves with the worker's `result` for this request id.
+  private request<T>(msg: object): Promise<T> {
     const id = this.nextRequestId++;
     return new Promise((resolve, reject) => {
-      this.columnRequests.set(id, { resolve, reject });
-      this.worker.postMessage({ type: 'get-columns', id, series });
+      this.requests.set(id, { resolve: (result) => resolve(result as T), reject });
+      this.worker.postMessage({ ...msg, id });
     });
+  }
+
+  /// Fetch data columns for every layer. Missing series are omitted from the result.
+  getColumns(series: string[]): Promise<ColumnsPayload> {
+    return this.request({ type: 'get-columns', series });
+  }
+
+  /// Lock or unlock a district. Resolves with the full list of locked districts.
+  setDistrictLocked(district: number, locked: boolean): Promise<number[]> {
+    return this.request({ type: 'set-district-locked', district, locked });
   }
 
   randomize(): Promise<void> {
@@ -224,6 +234,7 @@ export class WorkerPlan {
   }
 
   setAssignments(data: Uint32Array): Promise<void> {
+    // Unlocks all districts before applying (the imported plan replaces everything).
     return this.call('stats', { type: 'set-assignments', data }, [data.buffer]);
   }
 

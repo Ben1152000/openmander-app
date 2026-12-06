@@ -79,10 +79,11 @@ export function usePackLoader(
         // Read vector layer zoom ranges from PMTiles metadata (async, non-blocking).
         // Our fetch interceptor serves range requests from the in-memory buffer, so
         // this works without an extra network round-trip.
-        new PMTiles(pmtilesAbsUrl).getMetadata().then((metadata: any) => {
+        new PMTiles(pmtilesAbsUrl).getMetadata().then((metadata) => {
           if (signal.aborted) return;
           const ranges: LayerZoomRanges = {};
-          for (const layer of (metadata?.vector_layers ?? [])) {
+          const vectorLayers = (metadata as { vector_layers?: { id?: string; minzoom?: number; maxzoom?: number }[] } | null)?.vector_layers;
+          for (const layer of (vectorLayers ?? [])) {
             if (layer.id && layer.minzoom !== undefined && layer.maxzoom !== undefined) {
               ranges[layer.id] = { minzoom: layer.minzoom, maxzoom: layer.maxzoom };
             }
@@ -95,8 +96,8 @@ export function usePackLoader(
         if (signal.aborted) return;
 
         setMapData({ packFiles });
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
+      } catch (err) {
+        if ((err as { name?: string } | null)?.name === 'AbortError') return;
         console.error(`Failed to load ${loadedState} pack:`, err);
         setLoadingStatus('Error loading pack');
       } finally {

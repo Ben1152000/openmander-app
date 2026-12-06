@@ -36,8 +36,30 @@ export function electionSeriesLabel(series: string): string {
   const m = series.match(/^E_(\d\d)_(\w+)$/);
   if (!m) return series;
   const year = 2000 + parseInt(m[1]);
-  const types: Record<string, string> = { PRES: 'Presidential', SEN: 'Senate', GOV: 'Governor', HOUSE: 'House' };
-  return `${year} ${types[m[2]] ?? m[2]}`;
+  return `${year} ${electionTypeLabel(m[2])}`;
+}
+
+/** Full name for an election type code (e.g. AG → Attorney General). Unknown codes pass through. */
+const ELECTION_TYPES: Record<string, string> = {
+  PRES: 'Presidential',
+  SEN: 'Senate',
+  CONG: 'Congressional',
+  HOUSE: 'House',
+  GOV: 'Governor',
+  LTG: 'Lieutenant Governor',
+  AG: 'Attorney General',
+  SOS: 'Secretary of State',
+  TREAS: 'Treasurer',
+  AUD: 'Auditor',
+  CMPTR: 'Comptroller',
+  PUBLND: 'Commissioner of Public Lands',
+  SCC: 'Supreme Court Chief Justice',
+};
+
+function electionTypeLabel(code: string): string {
+  const seat = code.match(/^SC(\d+)$/); // state supreme court seat N
+  if (seat) return `Supreme Court (Seat ${seat[1]})`;
+  return ELECTION_TYPES[code] ?? code;
 }
 
 export function censusSeriesLabel(series: string): string {

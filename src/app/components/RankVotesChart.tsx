@@ -22,6 +22,8 @@ export function RankVotesChart({ districtStats, activeDistrict, onDistrictSelect
   const [positions, setPositions] = useState<Map<number, Position>>(new Map());
   const activeDistrictRef = useRef(activeDistrict);
   useEffect(() => { activeDistrictRef.current = activeDistrict; }, [activeDistrict]);
+  const onDistrictSelectRef = useRef(onDistrictSelect);
+  useEffect(() => { onDistrictSelectRef.current = onDistrictSelect; }, [onDistrictSelect]);
 
   const [containerWidth, setContainerWidth] = useState(0);
   useEffect(() => {
@@ -134,7 +136,7 @@ export function RankVotesChart({ districtStats, activeDistrict, onDistrictSelect
         .attr('cx', cx).attr('cy', cy).attr('r', 14)
         .attr('fill', 'transparent')
         .attr('cursor', 'pointer')
-        .on('click', () => { onDistrictSelect(activeDistrictRef.current === d.district ? 0 : d.district); setTooltip(null); })
+        .on('click', () => { onDistrictSelectRef.current(activeDistrictRef.current === d.district ? 0 : d.district); setTooltip(null); })
         .on('mouseover', () => {
           if (d.district === activeDistrictRef.current) return;
           setTooltip({
@@ -148,6 +150,9 @@ export function RankVotesChart({ districtStats, activeDistrict, onDistrictSelect
         .on('mouseout', () => setTooltip(null));
     });
 
+    // Positions come from the d3 layout measured against the rendered SVG, so they can only be
+    // known after the DOM update; storing them here is the intended effect-to-state sync.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setPositions(newPositions);
   }, [districtStats, showLabels, containerWidth]);
 

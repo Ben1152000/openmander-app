@@ -21,9 +21,9 @@ export function MapViewer(props: MapViewerProps) {
       {/* Toolbar and other overlays */}
       {children}
 
-      {/* Loading indicator — top center */}
+      {/* Loading indicator — bottom-left corner (top center sat off-center between the toolbars) */}
       {(loadingPack || !!loadingStatus) && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-background/95 border rounded-lg shadow-lg py-3 px-4 flex items-center gap-3 z-[1000] min-w-[200px]">
+        <div className="absolute bottom-4 left-4 max-w-[calc(100%-2rem)] bg-background/95 border rounded-lg shadow-lg py-3 px-4 flex items-center gap-3 z-[1000] min-w-[200px]">
           <div className="loading-spinner shrink-0" />
           <div>
             <div className="font-medium text-sm">

@@ -82,3 +82,31 @@ test('one worker frame delivers matching assignments, boundaries, and graph data
   await pending;
   assert.equal(settled, true);
 });
+
+test('lock replies and population readiness coexist with a pending optimization', async () => {
+  let listener: (e: MessageEvent) => void = () => {};
+  const messages: { type: string; id?: number }[] = [];
+  const worker = {
+    addEventListener: (type: string, fn: typeof listener) => { if (type === 'message') listener = fn; },
+    postMessage: (message: typeof messages[number]) => messages.push(message),
+  };
+  let stats: unknown[] = [];
+  const plan = new WorkerPlan(worker as unknown as Worker, {
+    onAssignments: () => {}, onGeometries: () => {}, onOptimizationSample: () => {},
+    onStats: (...values) => { stats = values; }, onReady: () => {}, onLog: () => {}, onAnnealProgress: () => {},
+  });
+  let settled = false;
+  const pending = plan.anneal('{}', 1).then(() => { settled = true; });
+  const locking = plan.setDistrictLocked(0, true);
+  listener({ data: { type: 'response', id: messages.at(-1)!.id, result: [0, 3] } } as MessageEvent);
+  assert.deepEqual(await locking, [0, 3]);
+  assert.equal(settled, false, 'a lock reply must not finish the optimization');
+  const readiness = { maxDeviationPercent: 0.5, fullyAssigned: false };
+  listener({ data: {
+    type: 'stats', districtStats: [], regionStats: {}, lockedDistricts: [0, 3],
+    unassignedBlocks: 42, populationReadiness: readiness,
+  } } as MessageEvent);
+  await pending;
+  assert.deepEqual(stats.slice(2), [[0, 3], 42, readiness]);
+  assert.equal(settled, true);
+});

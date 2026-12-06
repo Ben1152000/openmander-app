@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Upload, Download, Link, ChevronDown, Lock } from 'lucide-react';
+import { Upload, Download, Link, ChevronDown, Lock, LockOpen } from 'lucide-react';
 import openmanderIcon from '/openmander-icon.svg';
 import { CustomSelect } from './CustomSelect';
 
@@ -33,6 +33,11 @@ interface SidePanelProps {
   onPendingStateChange?: (state: string) => void;
   activeDistrict: number;
   onActiveDistrictChange: (n: number) => void;
+  /** Districts that can't gain or lose blocks. */
+  lockedDistricts: Set<number>;
+  onToggleDistrictLock: (district: number) => void;
+  /** Number of blocks in no district. */
+  unassignedBlocks: number;
   paintMode: boolean;
   onPaintModeChange: (enabled: boolean) => void;
   visualizationMode: string;
@@ -88,6 +93,9 @@ export function SidePanel(props: SidePanelProps) {
     onPendingStateChange,
     activeDistrict,
     onActiveDistrictChange,
+    lockedDistricts,
+    onToggleDistrictLock,
+    unassignedBlocks,
     onRefreshDistricts,
     districtColorMetric,
     onDistrictColorMetricChange,
@@ -98,7 +106,6 @@ export function SidePanel(props: SidePanelProps) {
     loadingStatus,
     currentZoom,
     currentLayer,
-    algorithm,
     onAlgorithmChange,
     popTolerance,
     onPopToleranceChange,
@@ -128,6 +135,14 @@ export function SidePanel(props: SidePanelProps) {
 
   const [pendingElection, setPendingElection] = useState(selectedElection);
   const [pendingCensus, setPendingCensus] = useState(selectedCensus);
+  // Re-sync the pending picks whenever the applied selection changes (e.g. reset to the
+  // defaults on a state switch), so the dropdowns never show a series from the previous state.
+  const [appliedSeries, setAppliedSeries] = useState({ election: selectedElection, census: selectedCensus });
+  if (appliedSeries.election !== selectedElection || appliedSeries.census !== selectedCensus) {
+    setAppliedSeries({ election: selectedElection, census: selectedCensus });
+    setPendingElection(selectedElection);
+    setPendingCensus(selectedCensus);
+  }
   const [showUrlDialog, setShowUrlDialog] = useState(false);
   const [urlInput, setUrlInput] = useState('');
   const [pendingState, setPendingState] = useState('illinois');
@@ -155,15 +170,19 @@ export function SidePanel(props: SidePanelProps) {
 
   // Open Optimize when a map first becomes available, preserving the user's
   // open section when statistics update during automation.
-  useEffect(() => {
-    if (hasMap) {
-      setExpandedSteps(['optimize']);
-    }
-  }, [hasMap]);
+  const [previouslyHadMap, setPreviouslyHadMap] = useState(false);
+  if (hasMap !== previouslyHadMap) {
+    setPreviouslyHadMap(hasMap);
+    if (hasMap) setExpandedSteps(['optimize']);
+  }
 
-  useEffect(() => {
+  // Clear the log when a new map or plan is loaded (reset during render, not in an effect).
+  const logsKey = `${loadedState}:${numDistricts}`;
+  const [prevLogsKey, setPrevLogsKey] = useState(logsKey);
+  if (logsKey !== prevLogsKey) {
+    setPrevLogsKey(logsKey);
     setConsoleLogs([]);
-  }, [loadedState, numDistricts]);
+  }
 
   useEffect(() => {
     const MAX = 500;
@@ -280,12 +299,28 @@ export function SidePanel(props: SidePanelProps) {
                 <tbody>
                   {regionStats && (() => {
                     const assignedPop = districtStats.reduce((sum, d) => sum + d.population, 0);
-                    const unassignedPop = Math.round(regionStats.totalPop - assignedPop);
-                    if (unassignedPop <= 0) return null;
+                    const unassignedPop = Math.max(0, Math.round(regionStats.totalPop - assignedPop));
+                    const isLocked = lockedDistricts.has(0);
+                    // Shown iff at least one block is unassigned (even zero-population water
+                    // blocks, e.g. Lake Michigan), so the unassigned district can be locked.
+                    if (unassignedBlocks <= 0) return null;
                     return (
                       <tr className="border-b text-muted-foreground">
                         <td className="py-3 pl-6 pr-3">
-                          <span>None</span>
+                          <div className="flex items-center gap-2">
+                            <span>None</span>
+                            <button
+                              type="button"
+                              className={`p-0.5 rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${isLocked ? 'text-foreground' : 'text-muted-foreground/50 hover:text-foreground'}`}
+                              disabled={!workerReady || automationRunning}
+                              onClick={() => onToggleDistrictLock(0)}
+                              title={isLocked ? 'Unlock unassigned blocks' : 'Lock unassigned blocks (they stay out of every district)'}
+                              aria-label={isLocked ? 'Unlock unassigned blocks' : 'Lock unassigned blocks'}
+                              aria-pressed={isLocked}
+                            >
+                              {isLocked ? <Lock className="w-3.5 h-3.5" /> : <LockOpen className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-right">{unassignedPop.toLocaleString()}</td>
                         <td className="py-3 px-3 text-right">—</td>
@@ -321,6 +356,7 @@ export function SidePanel(props: SidePanelProps) {
                     })();
 
                     const isSelected = d.district === activeDistrict;
+                    const isLocked = lockedDistricts.has(d.district);
                     return (
                       <tr
                         key={d.district}
@@ -331,6 +367,17 @@ export function SidePanel(props: SidePanelProps) {
                           <div className="flex items-center gap-2">
                             <div className={`w-3 h-3 rounded ${isSelected ? 'ring-2 ring-foreground ring-offset-1' : ''}`} style={{ backgroundColor: districtSwatchColors[d.district] ?? d.color }} />
                             <span>{d.district}</span>
+                            <button
+                              type="button"
+                              className={`p-0.5 rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${isLocked ? 'text-foreground' : 'text-muted-foreground/50 hover:text-foreground'}`}
+                              disabled={!workerReady || automationRunning}
+                              onClick={(e) => { e.stopPropagation(); onToggleDistrictLock(d.district); }}
+                              title={isLocked ? `Unlock district ${d.district}` : `Lock district ${d.district}`}
+                              aria-label={isLocked ? `Unlock district ${d.district}` : `Lock district ${d.district}`}
+                              aria-pressed={isLocked}
+                            >
+                              {isLocked ? <Lock className="w-3.5 h-3.5" /> : <LockOpen className="w-3.5 h-3.5" />}
+                            </button>
                           </div>
                         </td>
                         <td className="py-3 px-3 text-right text-muted-foreground">
@@ -678,7 +725,7 @@ export function SidePanel(props: SidePanelProps) {
                               disabled={automationRunning}
                               onChange={(e) => {
                                 setStepAlgorithms(prev => ({ ...prev, [step.key]: e.target.value }));
-                                onAlgorithmChange(e.target.value as typeof algorithm);
+                                onAlgorithmChange(e.target.value as SidePanelProps['algorithm']);
                               }}
                               className="mt-2 flex h-10 w-full items-center justify-between gap-2 rounded-md border-2 border-input bg-background px-3 py-2 text-sm shadow-sm outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/20 transition-colors"
                             >
@@ -735,8 +782,8 @@ export function SidePanel(props: SidePanelProps) {
                                   className="h-10 min-w-0"
                                   disabled={automationRunning || !workerReady || invalidStepLimit || annealObjectives.length === 0}
                                   onClick={() => {
-                                    onAlgorithmChange(selectedAlg as typeof algorithm);
-                                    onRunAutomation(selectedAlg as typeof algorithm);
+                                    onAlgorithmChange(selectedAlg as SidePanelProps['algorithm']);
+                                    onRunAutomation(selectedAlg as SidePanelProps['algorithm']);
                                   }}
                                 >
                                   Optimize
@@ -772,8 +819,8 @@ export function SidePanel(props: SidePanelProps) {
                                 className="h-10 flex-1"
                                 disabled={automationRunning || !workerReady}
                                 onClick={() => {
-                                  onAlgorithmChange(selectedAlg as typeof algorithm);
-                                  onRunAutomation(selectedAlg as typeof algorithm);
+                                  onAlgorithmChange(selectedAlg as SidePanelProps['algorithm']);
+                                  onRunAutomation(selectedAlg as SidePanelProps['algorithm']);
                                 }}
                               >
                                 {automationRunning ? 'Running...' : 'Run'}

@@ -26,10 +26,12 @@ import { useMapLayers } from './hooks/useMapLayers';
 import { usePaintHandlers } from './hooks/usePaintHandlers';
 import { useVisualizationPaint } from './hooks/useVisualizationPaint';
 import { useMetricFeatureState } from './hooks/useMetricFeatureState';
-import { WorkerPlan } from '@/workers/workerPlan';
+import { WorkerPlan, type DistrictStat, type RegionStats, type WorkerPlanCallbacks } from '@/workers/workerPlan';
 import { ANNEALING_PARAMETERS as settings, parseOptimizationStepLimit } from '@/lib/optimization';
 import { canEqualizeExactly, POPULATION_SERIES, UNKNOWN_POPULATION_READINESS, type PopulationReadiness } from '@/lib/population';
 import { availableSeries, columnsFor, electionSeriesLabel, censusSeriesLabel } from '@/app/lib/unitData';
+
+type DistrictColorMetric = 'default' | 'deviation' | 'partisan' | ScalarMetric | EthnicityMetric | EthStatusMetric;
 
 // How many zoom levels before the VTD→block threshold to start prefetching the block layer.
 const BLOCK_PRELOAD_RANGE = 0.5;
@@ -134,6 +136,15 @@ export default function App() {
   const featureHashesRef = useRef<Record<string, string>>({});
   const [alertMessage, setAlertMessage] = useState<string | null>(null);
   const [activeDistrict, setActiveDistrict] = useState<number>(1);
+  // Districts locked in the plan worker (no blocks may be added or removed). The ref
+  // lets long-lived map handlers check locks without re-subscribing.
+  const [lockedDistricts, setLockedDistricts] = useState<Set<number>>(new Set());
+  const lockedDistrictsRef = useRef<Set<number>>(new Set());
+  const applyLockedDistricts = (locked: Iterable<number>) => {
+    const set = new Set(locked);
+    lockedDistrictsRef.current = set;
+    setLockedDistricts(set);
+  };
   const [drawingTool, setDrawingTool] = useState<DrawingTool>('pan');
   const [hoverUnit, setHoverUnit] = useState<{ geoId: string; layer: string; index: number; x: number; y: number } | null>(null);
   const [hoverDistrict, setHoverDistrict] = useState<{ district: number; x: number; y: number } | null>(null);
@@ -143,7 +154,7 @@ export default function App() {
   useEffect(() => {
     if (activeDistrict === 0 && drawingTool === 'paint') setDrawingTool('erase');
     if (activeDistrict !== 0 && drawingTool === 'erase') setDrawingTool('paint');
-  }, [activeDistrict]);
+  }, [activeDistrict]); // eslint-disable-line react-hooks/exhaustive-deps -- only react to district changes, not tool changes
 
   const handleDrawingToolChange = (tool: DrawingTool) => {
     if (tool === 'erase' && activeDistrict !== 0) {
@@ -157,13 +168,14 @@ export default function App() {
     setDrawingTool(tool);
   };
   const [, setDistrictCounts] = useState<Record<number, number>>({});
+  const [unassignedBlocks, setUnassignedBlocks] = useState(0); // from the worker's stats
 
   // Visualization mode
   const [visualizationMode, setVisualizationMode] = useState<'districts' | 'map'>('districts');
   const visualizationModeRef = useRef<'districts' | 'map'>('districts');
 
   // District table color metric
-  const [districtColorMetric, setDistrictColorMetric] = useState<'default' | 'deviation' | 'partisan' | ScalarMetric | EthnicityMetric | EthStatusMetric>('default');
+  const [districtColorMetric, setDistrictColorMetric] = useState<DistrictColorMetric>('default');
   const districtColorMetricRef = useRef<string>('default');
   districtColorMetricRef.current = districtColorMetric;
 
@@ -205,8 +217,8 @@ export default function App() {
   const planRef = useRef<WorkerPlan | null>(null);
   const workerReadyRef = useRef(false);
   // Refs so WorkerPlan callbacks always call the latest hook-provided functions.
-  const applyWorkerGeometriesRef = useRef<((items: any[], dem: number[] | null, rep: number[] | null) => void) | null>(null);
-  const applyWorkerStatsRef = useRef<((ds: any[], rs: any) => void) | null>(null);
+  const applyWorkerGeometriesRef = useRef<WorkerPlanCallbacks['onGeometries'] | null>(null);
+  const applyWorkerStatsRef = useRef<((ds: DistrictStat[], rs: RegionStats) => void) | null>(null);
   // Latest column request; older responses are ignored so a fast series switch can't be overwritten.
   const columnsRequestRef = useRef(0);
   // Bumped when unit data columns arrive so tooltips re-render with the new values.
@@ -264,7 +276,7 @@ export default function App() {
     }
     setActiveLayer(targetLayer);
     setCurrentLayer(targetLayer);
-  }, [layerOverride, mapInitialized, sourcesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [layerOverride, mapInitialized, sourcesVersion]);
 
   // Imperatively update unit outline opacity when the showOutlines toggle changes.
   useEffect(() => {
@@ -277,21 +289,22 @@ export default function App() {
       const lineOpacity = !isActive || !showOutlines ? 0 : OUTLINE_OPACITY;
       map.setPaintProperty(`units-${name}-line`, 'line-opacity', lineOpacity);
     }
-  }, [showOutlines, mapInitialized, sourcesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showOutlines, mapInitialized, sourcesVersion]);
 
   // Auto-clear layer override when the user zooms out past a layer's minimum zoom.
   useEffect(() => {
     if (!layerOverride || Object.keys(layerZoomRanges).length === 0) return;
     const range = layerZoomRanges[layerOverride];
     if (range && (currentZoom < range.minzoom || currentZoom > range.maxzoom)) setLayerOverride(null);
-  }, [currentZoom, layerZoomRanges, layerOverride]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentZoom, layerZoomRanges, layerOverride]);
 
   // Paint/erase click handlers
   usePaintHandlers({
     mapRef, mapInitialized, currentLayer, drawingTool, activeDistrict, assignmentsRef, setDistrictCounts, featureHashesRef,
     geoIdByIndexRef, automationRunning,
-    onAssignUnit: (layer, geoId, district) => { planRef.current?.assignUnit(layer, geoId, district); },
-    onAssignUnitsBatch: (layer, geoIds, district) => { planRef.current?.assignUnitsBatch(layer, geoIds, district); },
+    onAssignUnit: (layer, geoId, district) => planRef.current?.assignUnit(layer, geoId, district),
+    onAssignUnitsBatch: (layer, geoIds, district) => planRef.current?.assignUnitsBatch(layer, geoIds, district),
+    canPaintDistrict: (district) => !rejectLockedPaint(district),
     onHoverUnit: (info) => setHoverUnit(info),
     isDistrictHoveredRef,
   });
@@ -315,7 +328,7 @@ export default function App() {
       }
     };
 
-    const onMove = (e: any) => {
+    const onMove = (e: maplibregl.MapLayerMouseEvent) => {
       const district = e.features?.[0]?.properties?.district as number | undefined;
       if (district == null) return;
       if (district !== hoveredId) {
@@ -328,7 +341,7 @@ export default function App() {
     };
     const onLeave = () => { clearDistrictHover(); isDistrictHoveredRef.current = false; setHoverDistrict(null); };
 
-    const onClick = (e: any) => {
+    const onClick = (e: maplibregl.MapLayerMouseEvent) => {
       const district = e.features?.[0]?.properties?.district as number | undefined;
       if (district == null) return;
       setActiveDistrict(district);
@@ -356,7 +369,7 @@ export default function App() {
       isDistrictHoveredRef.current = false;
       setHoverDistrict(null);
     };
-  }, [drawingTool, visualizationMode, mapInitialized]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [drawingTool, visualizationMode, mapInitialized]);
 
   // Visualization paint (district overlay + base layer coloring)
   useVisualizationPaint({
@@ -371,7 +384,7 @@ export default function App() {
     mapInitialized: mapInitialized && districtColorMetric !== 'default' && districtColorMetric !== 'deviation',
     sourcesVersion,
     visualizationMode,
-    districtColorMetric: districtColorMetric as any,
+    districtColorMetric: districtColorMetric as Exclude<DistrictColorMetric, 'default' | 'deviation'>,
     currentLayer,
     blockAssignmentsRef,
     unitDataRef,
@@ -434,14 +447,28 @@ export default function App() {
         const { elections, census } = availableSeries(payload.seriesNames);
         setAvailableElections(elections);
         setAvailableCensus(census);
+        // Fall back to the first available series if the default isn't in this pack.
+        const pick = (list: { series: string }[], current: string) =>
+          list.length === 0 || list.some(e => e.series === current) ? current : list[0].series;
+        const election = pick(elections, selectedElectionRef.current);
+        const censusSeries = pick(census, selectedCensusRef.current);
+        if (election !== selectedElectionRef.current || censusSeries !== selectedCensusRef.current) {
+          selectedElectionRef.current = election;
+          selectedCensusRef.current = censusSeries;
+          setSelectedElection(election);
+          setSelectedCensus(censusSeries);
+          planRef.current?.setDataSeries(election, censusSeries);
+        }
         // loadColumns is stable (refs + stable setters only), so the mount-time closure is safe.
         loadColumns(selectedElectionRef.current, selectedCensusRef.current);
       },
       onGeometries: (items, dem, rep) => applyWorkerGeometriesRef.current?.(items, dem, rep),
-      onStats: (ds, rs, readiness) => {
+      onStats: (ds, rs, locked, unassigned, readiness) => {
         populationReadinessRef.current = readiness ?? UNKNOWN_POPULATION_READINESS;
         setPopulationReadiness(populationReadinessRef.current);
         applyWorkerStatsRef.current?.(ds, rs);
+        applyLockedDistricts(locked);
+        setUnassignedBlocks(unassigned);
       },
     });
     return () => { planRef.current?.terminate(); };
@@ -481,6 +508,8 @@ export default function App() {
     setAvailableElections([]);
     setAvailableCensus([]);
 
+    applyLockedDistricts([]); // a fresh plan starts with no locked districts
+
     // In production, pack buffers are transferred to the worker (detached here) — see WorkerPlan.init.
     planRef.current.init(mapData.packFiles, numDistricts).then(() => {
       workerReadyRef.current = true;
@@ -497,7 +526,7 @@ export default function App() {
 
     // Suppress noisy MapLibre WebGL texture warnings (harmless deprecation notices)
     const origWarn = console.warn.bind(console);
-    console.warn = (...args: any[]) => {
+    console.warn = (...args: unknown[]) => {
       if (typeof args[0] === 'string' && args[0].includes('Alpha-premult')) return;
       origWarn(...args);
     };
@@ -511,7 +540,7 @@ export default function App() {
       antialias: true,
       fadeDuration: 0,
       pixelRatio: window.devicePixelRatio || 1,
-    } as any);
+    } as maplibregl.MapOptions);
     mapRef.current = map;
 
     map.on('load', () => {
@@ -564,6 +593,25 @@ export default function App() {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Painting into a locked district (or erasing while the unassigned district is locked) is
+  // refused by the plan worker; catch it here so the user gets an explanation instead of a
+  // silent no-op. Blocks inside locked districts are skipped by the worker.
+  const rejectLockedPaint = (district: number) => {
+    if (!lockedDistrictsRef.current.has(district)) return false;
+    setAlertMessage(district === 0
+      ? 'Unassigned blocks are locked. Unlock the "None" row in the Districts table to erase blocks.'
+      : `District ${district} is locked. Unlock it in the Districts table to add blocks to it.`);
+    return true;
+  };
+
+  const handleToggleDistrictLock = (district: number) => {
+    const locked = !lockedDistrictsRef.current.has(district);
+    planRef.current?.setDistrictLocked(district, locked).then(
+      applyLockedDistricts,
+      (err: Error) => setAlertMessage(`Error: ${err.message}`),
+    );
+  };
+
   const handleRunAutomation = (selectedAlgorithm: typeof algorithm = algorithm) => {
     if (!workerReadyRef.current || !planRef.current || automationRunningRef.current) return;
     if (selectedAlgorithm === 'equalize-exact' && !canEqualizeExactly(populationReadinessRef.current)) return;
@@ -583,6 +631,7 @@ export default function App() {
       setAutomationRunning(false);
       setRunningAlgorithm(null);
       setLoadingStatus('');
+      if (error) setAlertMessage(`Error: ${error instanceof Error ? error.message : String(error)}`);
     };
     if (selectedAlgorithm === 'random-initialization') {
       planRef.current.randomize().then(done, done);
@@ -696,13 +745,15 @@ export default function App() {
           acc[d] = (acc[d] ?? 0) + 1; return acc;
         }, {})
       );
-      planRef.current?.setAssignments(arr);
-      setVisualizationMode('districts');
-      if (unmatched > 0) {
-        setAlertMessage(`Imported ${matched.toLocaleString()} blocks. Warning: ${unmatched.toLocaleString()} rows did not match any block in the loaded state.`);
-      } else {
-        setAlertMessage(`Successfully imported ${matched.toLocaleString()} block assignments.`);
-      }
+      applyLockedDistricts([]); // the worker unlocks every district before importing
+      planRef.current?.setAssignments(arr).then(() => {
+        setVisualizationMode('districts');
+        if (unmatched > 0) {
+          setAlertMessage(`Imported ${matched.toLocaleString()} blocks. Warning: ${unmatched.toLocaleString()} rows did not match any block in the loaded state.`);
+        } else {
+          setAlertMessage(`Successfully imported ${matched.toLocaleString()} block assignments.`);
+        }
+      }, (err: Error) => setAlertMessage(`Import failed: ${err.message}`));
     });
   };
 
@@ -714,9 +765,11 @@ export default function App() {
     setDistrictColorMetric('default');
     setShowOutlines(true);
     setLayerOverride(null);
-    setAvailableElections([]);
-    setAvailableCensus([]);
     if (state !== loadedState) {
+      // A different state brings a new series list on 'ready'. (Same-state reloads keep the
+      // current list: newPlan doesn't re-send 'ready', so clearing it would hide the selectors.)
+      setAvailableElections([]);
+      setAvailableCensus([]);
       resetPmtilesBuffer();
     } else if (mapData && planRef.current) {
       // Same state — the map is already loaded in the worker; just start a fresh plan on it.
@@ -725,6 +778,7 @@ export default function App() {
       setWorkerReady(false);
       setDrawingTool('pan');
       setLoadingStatus('Creating new plan...');
+      applyLockedDistricts([]);
       planRef.current.newPlan(districts).then(() => {
         workerReadyRef.current = true;
         setWorkerReady(true);
@@ -766,6 +820,9 @@ export default function App() {
     },
     activeDistrict,
     onActiveDistrictChange: (n: number) => { setActiveDistrict(n); if (n !== 0) setPrevDistrict(0); },
+    lockedDistricts,
+    onToggleDistrictLock: handleToggleDistrictLock,
+    unassignedBlocks,
     paintMode: drawingTool === 'paint',
     onPaintModeChange: (enabled: boolean) => setDrawingTool(enabled ? 'paint' : 'pan'),
     visualizationMode,
@@ -774,7 +831,7 @@ export default function App() {
     onClearAssignments: handleClearAssignments,
     districtColorMetric,
     onDistrictColorMetricChange: (m: string) => {
-      setDistrictColorMetric(m as any);
+      setDistrictColorMetric(m as DistrictColorMetric);
       setShowOutlines(m === 'default' || m === 'deviation');
     },
     districtStats,
@@ -840,7 +897,7 @@ export default function App() {
           x={hoverUnit.x}
           y={hoverUnit.y}
           districtColorMetric={districtColorMetric}
-          unitDataRef={unitDataRef}
+          store={unitDataRef.current}
         />
       )}
       <MapToolbar
@@ -851,7 +908,7 @@ export default function App() {
         onVisualizationModeChange={(mode) => setVisualizationMode(mode as 'districts' | 'map')}
         districtColorMetric={districtColorMetric}
         onDistrictColorMetricChange={(m) => {
-          setDistrictColorMetric(m as any);
+          setDistrictColorMetric(m as DistrictColorMetric);
           setShowOutlines(m === 'default' || m === 'deviation');
         }}
         layerOverride={layerOverride}

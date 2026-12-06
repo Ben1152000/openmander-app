@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { Map } from 'maplibre-gl';
+import type { Map, MapLayerMouseEvent, MapMouseEvent } from 'maplibre-gl';
 import type { MutableRefObject, Dispatch, SetStateAction } from 'react';
 import type { DrawingTool } from '@/app/components/MapToolbar';
 
@@ -15,6 +15,9 @@ export function usePaintHandlers(params: {
   geoIdByIndexRef: MutableRefObject<Record<string, string[]>>;
   onAssignUnit: (layer: string, geoId: string, district: number) => void;
   onAssignUnitsBatch: (layer: string, geoIds: string[], district: number) => void;
+  /** Whether blocks may be painted into `district` (0 = erase). Called once at the start of
+   *  each stroke/box, before any local state changes; it should explain a refusal itself. */
+  canPaintDistrict?: (district: number) => boolean;
   automationRunning: boolean;
   onHoverUnit?: (info: { geoId: string; layer: string; index: number; x: number; y: number } | null) => void;
   isDistrictHoveredRef?: MutableRefObject<boolean>;
@@ -22,7 +25,7 @@ export function usePaintHandlers(params: {
   const {
     mapRef, mapInitialized, currentLayer, drawingTool, activeDistrict,
     assignmentsRef, setDistrictCounts, featureHashesRef, geoIdByIndexRef,
-    onAssignUnit, onAssignUnitsBatch, automationRunning, onHoverUnit, isDistrictHoveredRef,
+    onAssignUnit, onAssignUnitsBatch, canPaintDistrict, automationRunning, onHoverUnit, isDistrictHoveredRef,
   } = params;
 
   const hoveredIdRef = useRef<string | number | null>(null);
@@ -50,7 +53,7 @@ export function usePaintHandlers(params: {
 
       const lastHoverRef = { current: null as { geoId: string; index: number } | null };
 
-      const pointerMouseMove = (e: any) => {
+      const pointerMouseMove = (e: MapLayerMouseEvent) => {
         map.getCanvas().style.cursor = 'default';
         const featureId = e.features?.[0]?.id;
         if (featureId == null) return;
@@ -67,7 +70,7 @@ export function usePaintHandlers(params: {
           map.setFeatureState({ source: sourceId, sourceLayer: currentLayer, id: featureId }, { hover: true });
         }
 
-        const index = parseInt((e.features?.[0] as any)?.properties?.index);
+        const index = parseInt(e.features?.[0]?.properties?.index);
         const geoId = geoIdByIndexRef.current[currentLayer]?.[index];
         if (geoId) {
           lastHoverRef.current = { geoId, index };
@@ -143,7 +146,7 @@ export function usePaintHandlers(params: {
         boxHighlighted.clear();
       };
 
-      const boxMouseDown = (e: any) => {
+      const boxMouseDown = (e: MapMouseEvent) => {
         if (e.originalEvent?.button !== 0) return;
         e.preventDefault();
         isSelecting = true;
@@ -153,7 +156,7 @@ export function usePaintHandlers(params: {
         updateOverlay(startX, startY);
       };
 
-      const boxMouseMove = (e: any) => {
+      const boxMouseMove = (e: MapMouseEvent) => {
         if (!isSelecting) return;
         const x = e.point.x, y = e.point.y;
         updateOverlay(x, y);
@@ -180,7 +183,7 @@ export function usePaintHandlers(params: {
         }
       };
 
-      const boxMouseUp = (e: any) => {
+      const boxMouseUp = (e: MapMouseEvent) => {
         if (!isSelecting) return;
         isSelecting = false;
         overlay.style.display = 'none';
@@ -192,6 +195,7 @@ export function usePaintHandlers(params: {
 
         // Ignore accidental single clicks (treat as no-op, not a point query).
         if (x2 - x1 < 4 && y2 - y1 < 4) return;
+        if (canPaintDistrict && !canPaintDistrict(activeDistrict)) return;
 
         const features = map.queryRenderedFeatures([[x1, y1], [x2, y2]], { layers: [fillLayerId] });
 
@@ -278,18 +282,23 @@ export function usePaintHandlers(params: {
       }
     };
 
-    const getFeatureInfo = (e: any): { featureId: string | number; geoId: string } | null => {
+    const getFeatureInfo = (e: MapLayerMouseEvent): { featureId: string | number; geoId: string } | null => {
       const featureId = e.features?.[0]?.id;
-      const index = (e.features?.[0] as any)?.properties?.index;
+      const index = e.features?.[0]?.properties?.index;
       const geoId = geoIdByIndexRef.current[currentLayer]?.[parseInt(index)];
       if (featureId == null || !geoId) return null;
       return { featureId, geoId };
     };
 
-    const handleMouseDown = (e: any) => {
+    const handleMouseDown = (e: MapLayerMouseEvent) => {
       if (drawingTool === 'pan' || automationRunning) return;
       // Prevent map drag when painting
       e.preventDefault();
+
+      // Refused strokes (e.g. a locked district) never start, so the refusal is shown once
+      // and no local state is changed optimistically.
+      const target = drawingTool === 'erase' ? 0 : activeDistrict;
+      if (canPaintDistrict && !canPaintDistrict(target)) return;
 
       isPaintingRef.current = true;
       lastPaintedGeoIdRef.current = null;
@@ -299,7 +308,7 @@ export function usePaintHandlers(params: {
       applyPaint(info.featureId, info.geoId);
     };
 
-    const handleMouseMove = (e: any) => {
+    const handleMouseMove = (e: MapLayerMouseEvent) => {
       if (drawingTool === 'paint') map.getCanvas().style.cursor = 'crosshair';
       else if (drawingTool === 'erase') map.getCanvas().style.cursor = 'cell';
       else map.getCanvas().style.cursor = 'pointer';
@@ -344,7 +353,10 @@ export function usePaintHandlers(params: {
     map.on('mouseup', handleMouseUp);
     map.on('mouseleave', handleMapMouseLeave);
     map.on('mouseleave', fillLayerId, handleLayerMouseLeave);
+    // A release outside the map canvas (e.g. over a dialog) must still end the stroke.
+    window.addEventListener('mouseup', handleMouseUp);
     return () => {
+      window.removeEventListener('mouseup', handleMouseUp);
       map.off('mousedown', fillLayerId, handleMouseDown);
       map.off('mousemove', fillLayerId, handleMouseMove);
       map.off('mouseup', handleMouseUp);

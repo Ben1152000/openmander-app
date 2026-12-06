@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { Map as MaplibreMap } from 'maplibre-gl';
+import type { Map as MaplibreMap, ExpressionSpecification, GeoJSONSource } from 'maplibre-gl';
 import type { MutableRefObject } from 'react';
 import {
   rampColor,
@@ -72,11 +72,11 @@ export function useVisualizationPaint(params: {
       if (!map.getSource(districtSourceId)) {
         map.addSource(districtSourceId, { type: 'geojson', data: districtGeoJson });
         map.addLayer({ id: 'district-boundaries-fill', type: 'fill', source: districtSourceId,
-          paint: { 'fill-color': DISTRICT_FILL_COLOR_EXPR as any, 'fill-opacity': 0.60 } });
+          paint: { 'fill-color': DISTRICT_FILL_COLOR_EXPR as ExpressionSpecification, 'fill-opacity': 0.60 } });
         map.addLayer({ id: 'district-boundaries-hover', type: 'fill', source: districtSourceId,
           paint: {
             'fill-color': '#000000',
-            'fill-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.25, 0] as any,
+            'fill-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.25, 0] as ExpressionSpecification,
             'fill-opacity-transition': { duration: 0 },
           } });
         map.addLayer({ id: 'district-boundaries-line', type: 'line', source: districtSourceId,
@@ -97,7 +97,7 @@ export function useVisualizationPaint(params: {
         districtLayersAddedRef.current = true;
         districtGeoJsonLoadedRef.current = districtGeoJson;
       } else if (districtGeoJsonLoadedRef.current !== districtGeoJson) {
-        (map.getSource(districtSourceId) as any).setData(districtGeoJson);
+        map.getSource<GeoJSONSource>(districtSourceId)!.setData(districtGeoJson);
         districtGeoJsonLoadedRef.current = districtGeoJson;
       }
 

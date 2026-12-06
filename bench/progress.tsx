@@ -21,7 +21,7 @@ for (const row of reference) store.append({ ...row, runId });
 store.finish('complete');
 const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 
-function App() {
+export default function App() {
   const [open, setOpen] = useState(true);
   const [result, setResult] = useState('Ready: actual IL_17_13 reference data');
   const [running, setRunning] = useState(false);
