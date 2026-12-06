@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Upload, Download, Link, ChevronDown, Lock, OctagonX } from 'lucide-react';
+import { Upload, Download, Link, ChevronDown, Lock } from 'lucide-react';
 import openmanderIcon from '/openmander-icon.svg';
 import { CustomSelect } from './CustomSelect';
 
@@ -13,20 +13,14 @@ import { ethCatFromStat, ethCatShortLabel } from '@/app/constants/metrics';
 import type { RegionStats } from '@/app/hooks/useDistrictData';
 import { partisanLeanClass, partisanLeanLabel, deviationClass } from '@/app/constants/colors';
 import { RankVotesChart } from './RankVotesChart';
+import { StopButton } from './StopButton';
+import { FinalizePanel } from './FinalizePanel';
+import { FixedParameters } from './FixedParameters';
+import { OptimizationCounter } from './OptimizationDrawer';
+import type { OptimizationStore } from '@/lib/optimizationTelemetry';
+import type { PopulationReadiness } from '@/lib/population';
+import { parseOptimizationStepLimit } from '@/lib/optimization';
 
-
-// Log-scale slider helpers for parameters in the automation tab.
-function logSliderToValue(t: number, min: number, max: number): number {
-  const logMin = Math.log(min);
-  const logMax = Math.log(max);
-  return Math.exp(logMin + (t / 100) * (logMax - logMin));
-}
-
-function valueToLogSlider(value: number, min: number, max: number): number {
-  const logMin = Math.log(min);
-  const logMax = Math.log(max);
-  return ((Math.log(value) - logMin) / (logMax - logMin)) * 100;
-}
 
 interface SidePanelProps {
   activeTab: 'summary' | 'districts' | 'automation' | 'analysis' | 'debug';
@@ -60,8 +54,13 @@ interface SidePanelProps {
   onPopToleranceChange: (value: number) => void;
   popIterations: number;
   onPopIterationsChange: (value: number) => void;
-  annealIterations: number;
-  onAnnealIterationsChange: (value: number) => void;
+  annealStepLimit: string;
+  onAnnealStepLimitChange: (value: string) => void;
+  optimizationStore: OptimizationStore;
+  onShowProgress: () => void;
+  optimizationRunning: boolean;
+  runningAlgorithm: SidePanelProps['algorithm'] | null;
+  populationReadiness: PopulationReadiness;
   annealObjectives: string[];
   onAnnealObjectivesChange: (objectives: string[]) => void;
   automationRunning: boolean;
@@ -105,8 +104,13 @@ export function SidePanel(props: SidePanelProps) {
     onPopToleranceChange,
     popIterations,
     onPopIterationsChange,
-    annealIterations,
-    onAnnealIterationsChange,
+    annealStepLimit,
+    onAnnealStepLimitChange,
+    optimizationStore,
+    onShowProgress,
+    optimizationRunning,
+    runningAlgorithm,
+    populationReadiness,
     annealObjectives,
     onAnnealObjectivesChange,
     automationRunning,
@@ -131,7 +135,7 @@ export function SidePanel(props: SidePanelProps) {
   const [deviationMode, setDeviationMode] = useState<'percent' | 'absolute'>('percent');
   const [expandedSteps, setExpandedSteps] = useState<('initialize' | 'optimize' | 'finalize')[]>(['initialize']);
   const [stepAlgorithms, setStepAlgorithms] = useState<Record<string, string>>({
-    initialize: 'random-initialization',
+    initialize: 'minimize-county-splits',
     optimize: 'anneal',
     finalize: 'pop-balance',
   });
@@ -147,6 +151,7 @@ export function SidePanel(props: SidePanelProps) {
   }, [activeTab]);
 
   const hasMap = districtStats?.some(d => d.population > 0) ?? false;
+  const invalidStepLimit = parseOptimizationStepLimit(annealStepLimit) === null;
 
   // Open Optimize when a map first becomes available, preserving the user's
   // open section when statistics update during automation.
@@ -606,17 +611,11 @@ export function SidePanel(props: SidePanelProps) {
               { value: 'shortest-splitline', label: 'Shortest Splitline', disabled: true },
               { value: 'compact-districts', label: 'Compact Districts', disabled: true },
             ] as const;
-            const FINALIZE_ALGORITHMS = [
-              { value: 'pop-balance', label: 'Population balance' },
-              { value: 'equalize-exact', label: 'Exact equalization' },
-              { value: 'debug-equalization-graph', label: 'Debug: Equalization Graph' },
-            ] as const;
-
             type StepKey = 'initialize' | 'optimize' | 'finalize';
             const steps: { key: StepKey; label: string; color: string; borderColor: string; algorithms: readonly { value: string; label: string; disabled?: boolean }[] }[] = [
               { key: 'initialize', label: 'Initialize', color: 'bg-blue-50 dark:bg-blue-950/40', borderColor: 'border-blue-300 dark:border-blue-700', algorithms: INIT_ALGORITHMS },
               { key: 'optimize', label: 'Optimize', color: 'bg-emerald-50 dark:bg-emerald-950/40', borderColor: 'border-emerald-300 dark:border-emerald-700', algorithms: OPTIMIZE_ALGORITHMS },
-              { key: 'finalize', label: 'Finalize', color: 'bg-amber-50 dark:bg-amber-950/40', borderColor: 'border-amber-300 dark:border-amber-700', algorithms: FINALIZE_ALGORITHMS },
+              { key: 'finalize', label: 'Finalize', color: 'bg-amber-50 dark:bg-amber-950/40', borderColor: 'border-amber-300 dark:border-amber-700', algorithms: [] },
             ];
 
             return (
@@ -656,10 +655,27 @@ export function SidePanel(props: SidePanelProps) {
                       >
                         <div className="overflow-hidden">
                           <div className={`px-4 pb-4 pt-3 space-y-4 ${step.color}`}>
+                          {step.key === 'finalize' ? (
+                            <FinalizePanel
+                              populationReadiness={populationReadiness}
+                              workerReady={workerReady}
+                              automationRunning={automationRunning}
+                              runningAlgorithm={runningAlgorithm}
+                              popTolerance={popTolerance}
+                              onPopToleranceChange={onPopToleranceChange}
+                              popIterations={popIterations}
+                              onPopIterationsChange={onPopIterationsChange}
+                              onRun={value => { onAlgorithmChange(value); onRunAutomation(value); }}
+                              onStop={onAbortAutomation}
+                            />
+                          ) : (
+                          <>
+
                           <div>
                             <Label>Algorithm</Label>
                             <select
                               value={selectedAlg}
+                              disabled={automationRunning}
                               onChange={(e) => {
                                 setStepAlgorithms(prev => ({ ...prev, [step.key]: e.target.value }));
                                 onAlgorithmChange(e.target.value as typeof algorithm);
@@ -710,108 +726,63 @@ export function SidePanel(props: SidePanelProps) {
                                   </label>
                                 ))}
                               </div>
-                              <div>
-                                <div className="flex items-center justify-between mb-2">
-                                  <Label>Iterations</Label>
-                                  <span className="text-sm text-muted-foreground">
-                                    {Math.round(annealIterations).toLocaleString()}
-                                  </span>
-                                </div>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={100}
-                                  step={1}
-                                  value={valueToLogSlider(annealIterations, 10_000, 2_000_000)}
-                                  onChange={(e) => {
-                                    const t = Number(e.target.value);
-                                    onAnnealIterationsChange(Math.round(logSliderToValue(t, 10_000, 2_000_000)));
-                                  }}
-                                  className="w-full h-2 bg-muted rounded-lg cursor-pointer accent-primary"
-                                />
-                              </div>
                             </>
                           )}
-                          {selectedAlg === 'pop-balance' && (
-                            <>
-                              <div>
-                                <div className="flex items-center justify-between mb-2">
-                                  <Label>Population tolerance</Label>
-                                  <span className="text-sm text-muted-foreground">
-                                    {+(popTolerance * 100).toPrecision(2)}%
-                                  </span>
-                                </div>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={100}
-                                  step={1}
-                                  value={valueToLogSlider(popTolerance, 1e-6, 1)}
-                                  onChange={(e) => {
-                                    const t = Number(e.target.value);
-                                    onPopToleranceChange(logSliderToValue(t, 1e-6, 1));
+                          {step.key === 'optimize' ? (
+                            <div className="space-y-2">
+                              <div className="grid grid-cols-[6fr_2fr_4fr] gap-2">
+                                <Button
+                                  className="h-10 min-w-0"
+                                  disabled={automationRunning || !workerReady || invalidStepLimit || annealObjectives.length === 0}
+                                  onClick={() => {
+                                    onAlgorithmChange(selectedAlg as typeof algorithm);
+                                    onRunAutomation(selectedAlg as typeof algorithm);
                                   }}
-                                  className="w-full h-2 bg-muted rounded-lg cursor-pointer accent-primary"
+                                >
+                                  Optimize
+                                </Button>
+                                <StopButton disabled={!optimizationRunning} onClick={onAbortAutomation} />
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  className="h-10 min-w-0 w-full rounded-md border-2 border-input bg-background px-1 text-xs shadow-sm outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-ring/20"
+                                  aria-label="Optimization steps (leave empty to run until stopped)"
+                                  aria-invalid={invalidStepLimit}
+                                  aria-describedby={invalidStepLimit ? 'optimization-steps-error' : undefined}
+                                  title="Number of steps; empty runs until Stop or 2,000,000 steps"
+                                  placeholder="Until stop..."
+                                  value={annealStepLimit}
+                                  disabled={optimizationRunning}
+                                  onChange={e => onAnnealStepLimitChange(e.target.value)}
                                 />
                               </div>
-                              <div>
-                                <div className="flex items-center justify-between mb-2">
-                                  <Label>Iterations</Label>
-                                  <span className="text-sm text-muted-foreground">
-                                    {Math.round(popIterations).toLocaleString()}
-                                  </span>
-                                </div>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={100}
-                                  step={1}
-                                  value={valueToLogSlider(popIterations, 1, 10000)}
-                                  onChange={(e) => {
-                                    const t = Number(e.target.value);
-                                    onPopIterationsChange(
-                                      Math.round(logSliderToValue(t, 1, 10000))
-                                    );
-                                  }}
-                                  className="w-full h-2 bg-muted rounded-lg cursor-pointer accent-primary"
-                                />
+                              {invalidStepLimit && (
+                                <p id="optimization-steps-error" className="text-xs text-red-600">
+                                  Enter a positive whole number of steps.
+                                </p>
+                              )}
+                              <div className="flex items-start justify-between gap-2">
+                                <OptimizationCounter store={optimizationStore} />
+                                <Button variant="link" className="h-auto p-0 text-xs shrink-0" onClick={onShowProgress}>View progress</Button>
                               </div>
-                            </>
-                          )}
-                          {selectedAlg === 'equalize-exact' && (
-                            <div className="text-sm text-muted-foreground">
-                              Moves units between districts to achieve exact population equality. No parameters.
+                            </div>
+                          ) : (
+                            <div className="flex gap-2">
+                              <Button
+                                className="h-10 flex-1"
+                                disabled={automationRunning || !workerReady}
+                                onClick={() => {
+                                  onAlgorithmChange(selectedAlg as typeof algorithm);
+                                  onRunAutomation(selectedAlg as typeof algorithm);
+                                }}
+                              >
+                                {automationRunning ? 'Running...' : 'Run'}
+                              </Button>
+                              <StopButton disabled={runningAlgorithm !== selectedAlg} onClick={onAbortAutomation} />
                             </div>
                           )}
-                          {selectedAlg === 'debug-equalization-graph' && (
-                            <div className="text-sm text-muted-foreground">
-                              Debug tool for visualizing the equalization graph. No parameters.
-                            </div>
+                          </>
                           )}
-
-                          <div className="flex gap-2">
-                          <Button
-                            className="flex-1"
-                            disabled={automationRunning || !workerReady || (selectedAlg === 'anneal' && annealObjectives.length === 0)}
-                            onClick={() => {
-                              onAlgorithmChange(selectedAlg as typeof algorithm);
-                              onRunAutomation(selectedAlg as typeof algorithm);
-                            }}
-                          >
-                            {automationRunning ? 'Running...' : step.key === 'optimize' ? 'Optimize' : 'Run'}
-                          </Button>
-                          {automationRunning && (
-                            <Button
-                              variant="outline"
-                              size="icon"
-                              className="text-red-600 border-red-300 hover:bg-red-50 hover:text-red-700 shrink-0"
-                              onClick={onAbortAutomation}
-                              title="Abort after current step"
-                            >
-                              <OctagonX className="w-4 h-4" />
-                            </Button>
-                          )}
-                          </div>
                         </div>
                         </div>
                       </div>
@@ -862,6 +833,7 @@ export function SidePanel(props: SidePanelProps) {
 
           {activeTab === 'debug' && (
             <div className="space-y-4">
+              <FixedParameters stepLimit={annealStepLimit} popTolerance={popTolerance} popIterations={popIterations} />
               <div>
                 <h3 className="text-sm font-medium mb-2">Worker Status</h3>
                 {!workerReady && <div className="text-sm text-muted-foreground">Worker initializing...</div>}

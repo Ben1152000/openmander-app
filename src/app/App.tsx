@@ -4,6 +4,8 @@ import maplibregl, { Map } from 'maplibre-gl';
 import { Protocol } from 'pmtiles';
 import { Map as MapIcon, LayoutList } from 'lucide-react';
 import { SidePanel } from '@/app/components/SidePanel';
+import { OptimizationDrawer } from '@/app/components/OptimizationDrawer';
+import { OptimizationStore } from '@/lib/optimizationTelemetry';
 import { MapViewer } from '@/app/components/MapViewer';
 import { MapToolbar, type DrawingTool } from '@/app/components/MapToolbar';
 import { UnitTooltip } from '@/app/components/UnitTooltip';
@@ -25,6 +27,8 @@ import { usePaintHandlers } from './hooks/usePaintHandlers';
 import { useVisualizationPaint } from './hooks/useVisualizationPaint';
 import { useMetricFeatureState } from './hooks/useMetricFeatureState';
 import { WorkerPlan } from '@/workers/workerPlan';
+import { ANNEALING_PARAMETERS as settings, parseOptimizationStepLimit } from '@/lib/optimization';
+import { canEqualizeExactly, POPULATION_SERIES, UNKNOWN_POPULATION_READINESS, type PopulationReadiness } from '@/lib/population';
 import { availableSeries, columnsFor, electionSeriesLabel, censusSeriesLabel } from '@/app/lib/unitData';
 
 // How many zoom levels before the VTD→block threshold to start prefetching the block layer.
@@ -58,10 +62,19 @@ export default function App() {
   const { sidebarWidth, handleMouseDown } = useSidebarResize(400);
 
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 768);
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [progressOpen, setProgressOpen] = useState(false);
+  const showProgress = useCallback(() => setProgressOpen(true), []);
+  const closeProgress = useCallback(() => {
+    setProgressOpen(false);
+    if (window.innerWidth < 768) setMobileTab('panel');
+  }, []);
+  const progressOverlay = viewportWidth < sidebarWidth + 600;
+  const drawerWidth = progressOverlay ? Math.min(440, viewportWidth) : Math.min(sidebarWidth, viewportWidth - sidebarWidth - 320);
   const [mobileTab, setMobileTab] = useState<'map' | 'panel'>('map');
 
   useEffect(() => {
-    const handler = () => setIsMobile(window.innerWidth < 768);
+    const handler = () => { setIsMobile(window.innerWidth < 768); setViewportWidth(window.innerWidth); };
     window.addEventListener('resize', handler);
     return () => window.removeEventListener('resize', handler);
   }, []);
@@ -69,6 +82,11 @@ export default function App() {
   useEffect(() => {
     setTimeout(() => mapRef.current?.resize(), 0);
   }, [isMobile]);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => mapRef.current?.resize());
+    return () => cancelAnimationFrame(frame);
+  }, [progressOpen, drawerWidth, progressOverlay]);
 
   const handleMobileTabChange = (tab: 'map' | 'panel') => {
     setMobileTab(tab);
@@ -158,10 +176,16 @@ export default function App() {
   const [automationRunning, setAutomationRunning] = useState(false);
   const automationRunningRef = useRef(false);
   const abortRequestedRef = useRef(false);
-  const [algorithm, setAlgorithm] = useState<'random-initialization' | 'minimize-county-splits' | 'pop-balance' | 'anneal' | 'equalize-exact' | 'debug-equalization-graph'>('random-initialization');
+  const [algorithm, setAlgorithm] = useState<'random-initialization' | 'minimize-county-splits' | 'pop-balance' | 'anneal' | 'equalize-exact' | 'debug-equalization-graph'>('minimize-county-splits');
   const [popTolerance, setPopTolerance] = useState(0.0001);
   const [popIterations, setPopIterations] = useState(300);
-  const [annealIterations, setAnnealIterations] = useState(500_000);
+  const [annealStepLimit, setAnnealStepLimit] = useState('');
+  const [optimizationStore] = useState(() => new OptimizationStore());
+  const nextRunIdRef = useRef(0);
+  const [runningAlgorithm, setRunningAlgorithm] = useState<typeof algorithm | null>(null);
+  const optimizationRunning = runningAlgorithm === 'anneal';
+  const [populationReadiness, setPopulationReadiness] = useState<PopulationReadiness>(UNKNOWN_POPULATION_READINESS);
+  const populationReadinessRef = useRef<PopulationReadiness>(UNKNOWN_POPULATION_READINESS);
   const [annealObjectives, setAnnealObjectives] = useState<string[]>(['population']);
 
   // Tab state
@@ -378,7 +402,12 @@ export default function App() {
     const worker = new Worker(new URL('../workers/planWorker.ts', import.meta.url), { type: 'module' });
     planRef.current = new WorkerPlan(worker, {
       onLog: (message) => console.log(message),
+      onAnnealProgress: progress => optimizationStore.setProgress(progress),
+      onOptimizationSample: (sample, receivedAtMs) => optimizationStore.append(sample, receivedAtMs),
       onAssignments: (data, done) => {
+        // A fresh stats message will recheck the actual population deviation.
+        populationReadinessRef.current = UNKNOWN_POPULATION_READINESS;
+        setPopulationReadiness(UNKNOWN_POPULATION_READINESS);
         // Always update the authoritative block-level array (source of truth for feature states).
         blockAssignmentsRef.current = data;
         // Immediately refresh metric feature states (painting, automation, import).
@@ -399,6 +428,8 @@ export default function App() {
         }
       },
       onReady: (payload) => {
+        populationReadinessRef.current = UNKNOWN_POPULATION_READINESS;
+        setPopulationReadiness(UNKNOWN_POPULATION_READINESS);
         applyReady(payload);
         const { elections, census } = availableSeries(payload.seriesNames);
         setAvailableElections(elections);
@@ -407,7 +438,11 @@ export default function App() {
         loadColumns(selectedElectionRef.current, selectedCensusRef.current);
       },
       onGeometries: (items, dem, rep) => applyWorkerGeometriesRef.current?.(items, dem, rep),
-      onStats: (ds, rs) => applyWorkerStatsRef.current?.(ds, rs),
+      onStats: (ds, rs, readiness) => {
+        populationReadinessRef.current = readiness ?? UNKNOWN_POPULATION_READINESS;
+        setPopulationReadiness(populationReadinessRef.current);
+        applyWorkerStatsRef.current?.(ds, rs);
+      },
     });
     return () => { planRef.current?.terminate(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -530,48 +565,67 @@ export default function App() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleRunAutomation = (selectedAlgorithm: typeof algorithm = algorithm) => {
-    if (!workerReadyRef.current || !planRef.current) return;
+    if (!workerReadyRef.current || !planRef.current || automationRunningRef.current) return;
+    if (selectedAlgorithm === 'equalize-exact' && !canEqualizeExactly(populationReadinessRef.current)) return;
+    const maxSteps = parseOptimizationStepLimit(annealStepLimit);
+    if (selectedAlgorithm === 'anneal' && maxSteps === null) return;
     setLoadingStatus('Running...');
     setAutomationRunning(true);
+    setRunningAlgorithm(selectedAlgorithm);
     automationRunningRef.current = true;
-    const done = () => { automationRunningRef.current = false; abortRequestedRef.current = false; setAutomationRunning(false); setLoadingStatus(''); };
+    let completed = false;
+    const done = (error?: unknown) => {
+      if (completed) return;
+      completed = true;
+      if (selectedAlgorithm === 'anneal') optimizationStore.finish(error ? 'error' : abortRequestedRef.current ? 'stopped' : 'complete');
+      automationRunningRef.current = false;
+      abortRequestedRef.current = false;
+      setAutomationRunning(false);
+      setRunningAlgorithm(null);
+      setLoadingStatus('');
+    };
     if (selectedAlgorithm === 'random-initialization') {
       planRef.current.randomize().then(done, done);
     } else if (selectedAlgorithm === 'minimize-county-splits') {
-      planRef.current.randomizeMinimizeCountySplits('T_20_CENS_Total').then(done, done);
+      planRef.current.randomizeMinimizeCountySplits(POPULATION_SERIES).then(done, done);
     } else if (selectedAlgorithm === 'pop-balance') {
-      planRef.current.equalize('T_20_CENS_Total', popTolerance, popIterations).then(done, done);
+      planRef.current.equalize(POPULATION_SERIES, popTolerance, popIterations).then(done, done);
     } else if (selectedAlgorithm === 'anneal') {
       const metrics = annealObjectives.map(obj => {
-        if (obj === 'population')   return { type: 'PopulationDeviationSmooth', pop_series: 'T_20_CENS_Total' };
+        if (obj === 'population')   return { type: 'PopulationDeviationSmooth', pop_series: POPULATION_SERIES };
         if (obj === 'compactness')  return { type: 'CompactnessPolsbyPopper' };
-        if (obj === 'competitive')  return { type: 'CompetitivenessGaussian', dem_series: 'E_20_PRES_Dem', rep_series: 'E_20_PRES_Rep', sigma: 0.1 };
+        if (obj === 'competitive')  return { type: 'CompetitivenessGaussian', dem_series: 'E_20_PRES_Dem', rep_series: 'E_20_PRES_Rep', sigma: settings.competitivenessSigma };
         return null;
       }).filter(Boolean);
       const annealConfig = {
-        objectives: [{ metrics, weights: metrics.map(() => 1.0) }],
-        max_iter: annealIterations,
-        init_temp: 1.0,
-        phase_start_probs: [0.8],
+        objectives: [{ metrics, weights: metrics.map(() => settings.metricWeight) }],
+        max_iter: maxSteps,
+        init_temp: settings.initialTemperature,
+        phase_start_probs: [settings.targetAcceptance],
         phase_end_probs: [null],
-        phase_cooling_rates: [0.001],
-        early_stop_iters: 100000,
-        temp_search_batch_size: 1000,
-        batch_size: 1000,
+        phase_cooling_rates: [settings.coolingRate],
+        temp_search_batch_size: settings.tuningBatchSize,
+        batch_size: settings.coolingBatchSize,
       };
+      const runId = ++nextRunIdRef.current;
+      optimizationStore.start({
+        id: runId, maxSteps: maxSteps!,
+        metrics: metrics.map(metric => ({ name: metric!.type, weight: settings.metricWeight })),
+      });
+      setProgressOpen(true);
       const isEmpty = !districtStats?.some(d => d.population > 0);
       const preStep = isEmpty
-        ? planRef.current.randomize().then(() => planRef.current!.equalize('T_20_CENS_Total', 0.01, 500))
+        ? planRef.current.randomize().then(() => planRef.current!.equalize(POPULATION_SERIES, settings.emptyPlanBalanceTolerance, settings.emptyPlanBalancePassLimit))
         : Promise.resolve();
-      preStep.then(() => abortRequestedRef.current ? done() : planRef.current!.anneal(JSON.stringify(annealConfig))).then(done, done);
+      preStep.then(() => abortRequestedRef.current ? done() : planRef.current!.anneal(JSON.stringify(annealConfig), runId)).then(done, done);
     } else if (selectedAlgorithm === 'equalize-exact') {
-      planRef.current.equalizeExact('T_20_CENS_Total').then(done, done);
+      planRef.current.equalizeExact(POPULATION_SERIES).then(done, done);
     } else if (selectedAlgorithm === 'debug-equalization-graph') {
-      planRef.current.debugEqualizationGraph('T_20_CENS_Total').then(done, done);
+      planRef.current.debugEqualizationGraph(POPULATION_SERIES).then(done, done);
     }
   };
 
-  const handleAbortAutomation = () => { abortRequestedRef.current = true; planRef.current?.abort(); };
+  const handleAbortAutomation = useCallback(() => { abortRequestedRef.current = true; planRef.current?.abort(); }, []);
 
   const handleRefreshDistricts = () => {
     planRef.current?.computeGeometries();
@@ -736,8 +790,13 @@ export default function App() {
     onPopToleranceChange: setPopTolerance,
     popIterations,
     onPopIterationsChange: setPopIterations,
-    annealIterations,
-    onAnnealIterationsChange: setAnnealIterations,
+    annealStepLimit,
+    onAnnealStepLimitChange: setAnnealStepLimit,
+    optimizationStore,
+    onShowProgress: showProgress,
+    optimizationRunning,
+    runningAlgorithm,
+    populationReadiness,
     annealObjectives,
     onAnnealObjectivesChange: setAnnealObjectives,
     automationRunning,
@@ -827,6 +886,13 @@ export default function App() {
           onMouseDown={!isMobile ? handleMouseDown : undefined}
           className={isMobile ? 'hidden' : 'w-1 bg-border hover:bg-primary cursor-col-resize flex-shrink-0 transition-colors'}
         />
+
+        <div
+          className={progressOverlay ? 'fixed top-0 bottom-0 right-0 z-40 overflow-hidden shadow-xl' : 'shrink-0 overflow-hidden'}
+          style={{ width: progressOpen ? drawerWidth : 0 }}
+        >
+          <OptimizationDrawer store={optimizationStore} open={progressOpen} onClose={closeProgress} width={drawerWidth} mobile={progressOverlay} onStop={handleAbortAutomation} running={optimizationRunning} />
+        </div>
 
         {/* Map — always rendered, hidden on mobile when panel tab is active */}
         <div

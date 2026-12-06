@@ -89,6 +89,11 @@ export class WasmPlan {
      */
     anneal_from_json(config_json: string): void;
     /**
+     * Read the exact configured metric scores without advancing or changing the plan.
+     * Parsed metrics are cached; evaluation uses existing per-district aggregates.
+     */
+    anneal_metrics_from_json(config_json: string): any;
+    /**
      * Tune temperature via binary search until average acceptance probability reaches `target_prob`.
      * Returns the tuned temperature. Runs blocking (fast: ~10-20 batches).
      *
@@ -193,6 +198,7 @@ export interface InitOutput {
     readonly wasmplan_anneal_balance: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly wasmplan_anneal_chunk_from_json: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly wasmplan_anneal_from_json: (a: number, b: number, c: number) => [number, number];
+    readonly wasmplan_anneal_metrics_from_json: (a: number, b: number, c: number) => [number, number, number];
     readonly wasmplan_anneal_tune_temp_from_json: (a: number, b: number, c: number) => [number, number, number];
     readonly wasmplan_assign_unit: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly wasmplan_assign_units_batch: (a: number, b: number, c: number, d: any, e: number) => [number, number];

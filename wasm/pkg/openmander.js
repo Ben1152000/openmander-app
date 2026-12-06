@@ -265,6 +265,21 @@ export class WasmPlan {
         }
     }
     /**
+     * Read the exact configured metric scores without advancing or changing the plan.
+     * Parsed metrics are cached; evaluation uses existing per-district aggregates.
+     * @param {string} config_json
+     * @returns {any}
+     */
+    anneal_metrics_from_json(config_json) {
+        const ptr0 = passStringToWasm0(config_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmplan_anneal_metrics_from_json(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
      * Tune temperature via binary search until average acceptance probability reaches `target_prob`.
      * Returns the tuned temperature. Runs blocking (fast: ~10-20 batches).
      *

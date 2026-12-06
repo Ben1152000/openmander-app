@@ -8,6 +8,10 @@
 // Exception: getColumns() is answered out of band (matched by request id), so it
 // can run alongside a pending operation.
 
+import type { AnnealProgress } from '../lib/optimization';
+import type { PopulationReadiness } from '../lib/population';
+import type { OptimizationSample } from '../lib/optimizationTelemetry';
+
 export type GeometryItem = { district: number; wkb: Uint8Array };
 
 export type DistrictStat = {
@@ -37,9 +41,11 @@ export type ColumnsPayload = Record<string, Record<string, Float64Array>>;
 export type WorkerPlanCallbacks = {
   onAssignments: (data: Uint32Array, done: boolean) => void;
   onGeometries: (items: GeometryItem[], demTotals: number[] | null, repTotals: number[] | null) => void;
-  onStats: (districtStats: DistrictStat[], regionStats: RegionStats) => void;
+  onStats: (districtStats: DistrictStat[], regionStats: RegionStats, readiness: PopulationReadiness) => void;
   onReady: (payload: ReadyPayload) => void;
   onLog: (message: string) => void;
+  onAnnealProgress: (progress: AnnealProgress) => void;
+  onOptimizationSample: (sample: OptimizationSample, receivedAtMs: number) => void;
 };
 
 export class WorkerPlan {
@@ -66,6 +72,20 @@ export class WorkerPlan {
     const msg = e.data;
 
     switch (msg.type) {
+      case 'optimization-frame': {
+        const receivedAtMs = performance.now();
+        // All three describe the same plan snapshot and arrive in one event.
+        this.callbacks.onAssignments(msg.assignments, msg.done);
+        this.callbacks.onGeometries(msg.items, msg.demTotals, msg.repTotals);
+        this.callbacks.onAnnealProgress({ steps: msg.sample.steps, phase: msg.done ? 'complete' : 'optimizing' });
+        this.callbacks.onOptimizationSample(msg.sample, receivedAtMs);
+        break;
+      }
+
+      case 'anneal-progress':
+        this.callbacks.onAnnealProgress(msg.progress);
+        break;
+
       case 'log':
         this.callbacks.onLog(msg.message);
         break;
@@ -89,7 +109,7 @@ export class WorkerPlan {
         break;
 
       case 'stats':
-        this.callbacks.onStats(msg.districtStats, msg.regionStats);
+        this.callbacks.onStats(msg.districtStats, msg.regionStats, msg.populationReadiness);
         if (this.waitingFor === 'stats' && !msg.unsolicited) this.settle();
         break;
 
@@ -199,8 +219,8 @@ export class WorkerPlan {
     return this.call('stats', { type: 'assign-units-batch', layer, geoIds, district });
   }
 
-  anneal(configJson: string): Promise<void> {
-    return this.call('stats', { type: 'anneal', configJson });
+  anneal(configJson: string, runId = 0): Promise<void> {
+    return this.call('stats', { type: 'anneal', configJson, runId });
   }
 
   setAssignments(data: Uint32Array): Promise<void> {

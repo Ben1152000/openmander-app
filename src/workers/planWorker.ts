@@ -20,9 +20,14 @@
 //   { type: 'stats', districtStats, regionStats, unsolicited? } — district/region stats
 //     (unsolicited: sent without a pending request, e.g. after set-data-series)
 //   { type: 'log', message: string }                          — forwarded console.log (worker runs off main thread)
+//   { type: 'anneal-progress', progress: { steps, phase } }    — cumulative cooling steps, separate from tuning
 //   { type: 'error', message: string }
 
 import init, { WasmMap, WasmPlan } from '../../wasm/pkg/openmander';
+import { runAnnealing, type AnnealUpdate } from './anneal';
+import type { OptimizationSample } from '../lib/optimizationTelemetry';
+import { ANNEALING_PARAMETERS } from '../lib/optimization';
+import { canEqualizeExactly, getPopulationReadiness, POPULATION_SERIES, UNKNOWN_POPULATION_READINESS } from '../lib/population';
 
 // Forward logs to the main thread so they appear in the DevTools console under the page context.
 function log(message: string) {
@@ -37,10 +42,12 @@ const stringify = (arg: any): string => {
   try { return JSON.stringify(arg) ?? String(arg); } catch { return String(arg); }
 };
 
+let observingAnneal = false;
 (['log', 'warn', 'error', 'info', 'debug'] as const).forEach((method) => {
   const original = console[method].bind(console);
   (console as any)[method] = (...args: any[]) => {
     original(...args); // still visible in worker DevTools context
+    if (observingAnneal && args.some(arg => typeof arg === 'string' && arg.includes('phase Anneal |'))) return;
     (self as any).postMessage({ type: 'log', message: args.map(stringify).join(' ') });
   };
 });
@@ -70,7 +77,7 @@ function districtColorWorker(index: number): string {
   return `hsl(${hue.toFixed(1)} 65% 52%)`;
 }
 
-function sendGeometries() {
+function sendGeometries(frame?: { sample: OptimizationSample; assignments: Uint32Array; done: boolean }) {
   if (!wasmPlan) return;
   const raw = wasmPlan.district_geometries_wkb();
   const items: { district: number; wkb: Uint8Array }[] = [];
@@ -87,8 +94,18 @@ function sendGeometries() {
     ? Array.from((wasmPlan as any).district_totals(`${electionSeries}_Rep`) as number[]) : null;
 
   const transferables = items.map(item => item.wkb.buffer as ArrayBuffer);
-  (self as any).postMessage({ type: 'geometries', items, demTotals, repTotals }, transferables);
+  if (frame) transferables.push(frame.assignments.buffer as ArrayBuffer);
+  (self as any).postMessage({ type: frame ? 'optimization-frame' : 'geometries', items, demTotals, repTotals, ...frame }, transferables);
   lastGeometryMs = performance.now();
+}
+
+function currentPopulationReadiness() {
+  if (!wasmPlan) return UNKNOWN_POPULATION_READINESS;
+  const series = wasmPlan.series() as string[];
+  return getPopulationReadiness(
+    series.includes(POPULATION_SERIES) ? Array.from(wasmPlan.all_part_totals(POPULATION_SERIES)) : [],
+    wasmPlan.assignments_u32().every(district => district > 0),
+  );
 }
 
 function sendStats(unsolicited = false) {
@@ -170,7 +187,8 @@ function sendStats(unsolicited = false) {
     };
   });
 
-  (self as any).postMessage({ type: 'stats', districtStats, regionStats, unsolicited });
+  const populationReadiness = currentPopulationReadiness();
+  (self as any).postMessage({ type: 'stats', districtStats, regionStats, populationReadiness, unsolicited });
 }
 
 /// Reply to a 'get-columns' request with every requested series that exists, for every layer.
@@ -205,7 +223,7 @@ self.onmessage = async (e: MessageEvent) => {
     | { type: 'assign-unit'; layer: string; geoId: string; district: number }
     | { type: 'assign-units-batch'; layer: string; geoIds: string[]; district: number }
     | { type: 'set-assignments'; data: Uint32Array }
-    | { type: 'anneal'; configJson: string }
+    | { type: 'anneal'; configJson: string; runId: number }
     | { type: 'abort' }
     | { type: 'set-data-series'; electionSeries: string; censusSeries: string }
     | { type: 'new-plan'; numDistricts: number }
@@ -302,7 +320,7 @@ self.onmessage = async (e: MessageEvent) => {
     } else if (msg.type === 'equalize') {
       if (!wasmPlan) throw new Error('Worker not initialized');
 
-      const { series, tolerance, maxIter, chunkSize = 20 } = msg;
+      const { series, tolerance, maxIter, chunkSize = ANNEALING_PARAMETERS.populationBalanceBatchSize } = msg;
 
       for (let iter = 0; iter < maxIter;) {
         let converged = false;
@@ -337,6 +355,9 @@ self.onmessage = async (e: MessageEvent) => {
 
     } else if (msg.type === 'equalize-exact') {
       if (!wasmPlan) throw new Error('Worker not initialized');
+      if (!canEqualizeExactly(currentPopulationReadiness())) {
+        throw new Error('Exact equalization requires all blocks assigned and every district within ±1% of ideal population');
+      }
       log('[Worker] Running exact equalization...');
       const blocksMoved: number = (wasmPlan as any).equalize_exact(msg.series);
       log(`[Worker] Exact equalization complete: ${blocksMoved} block(s) moved`);
@@ -376,47 +397,50 @@ self.onmessage = async (e: MessageEvent) => {
 
     } else if (msg.type === 'anneal') {
       if (!wasmPlan) throw new Error('Worker not initialized');
-      const config = JSON.parse(msg.configJson);
-      const earlyStopIters: number = config.early_stop_iters ?? 100000;
-      const batchSize: number = config.batch_size ?? 1000;
-
-      // Phase 1: temperature tuning (blocking, ~10-20 batches)
-      log('[Worker] Annealing: tuning temperature...');
-      let temperature: number = (wasmPlan as any).anneal_tune_temp_from_json(msg.configJson);
-      log(`[Worker] Tuned temperature: ${temperature}`);
-
-      // Send intermediate state after tuning so the map updates
-      const tuneAssignments = new Uint32Array(wasmPlan.assignments_u32());
-      (self as any).postMessage({ type: 'assignments', data: tuneAssignments, done: false }, [tuneAssignments.buffer]);
-      sendGeometries();
-      await new Promise<void>(r => setTimeout(r, 0));
-
-      // Phase 2: cooling loop, chunked with UI updates between each batch
-      let itersSinceChange = 0;
-      while (true) {
-        const result: { new_temp: number; avg_prob: number; any_accepted: boolean } =
-          (wasmPlan as any).anneal_chunk_from_json(msg.configJson, temperature);
-        temperature = result.new_temp;
-
-        if (result.any_accepted) { itersSinceChange = 0; }
-        else { itersSinceChange += batchSize; }
-
-        const done = itersSinceChange >= earlyStopIters;
-        const coolAssignments = new Uint32Array(wasmPlan.assignments_u32());
-        (self as any).postMessage({ type: 'assignments', data: coolAssignments, done }, [coolAssignments.buffer]);
-        sendGeometries();
-        if (done) sendStats();
-
-        if (done) break;
-        await new Promise<void>(r => setTimeout(r, 0));
-        if (abortRequested) {
-          abortRequested = false;
-          sendStats();
-          break;
-        }
-      }
-
-      log('[Worker] Anneal complete');
+      abortRequested = false;
+      observingAnneal = true;
+      const startedAt = performance.now();
+      const maxSteps = JSON.parse(msg.configJson).max_iter;
+      let latest: AnnealUpdate = { steps: 0, temperature: null, averageAcceptance: null, proposals: 0 };
+      let probabilitySum = 0, proposals = 0;
+      let lastProbability: number | null = null;
+      const publish = (done: boolean) => {
+        const observed: { objective: number; metric_scores: number[] } = wasmPlan!.anneal_metrics_from_json(msg.configJson);
+        const probability = proposals ? probabilitySum / proposals : lastProbability;
+        const sample: OptimizationSample = {
+          runId: msg.runId, steps: latest.steps, elapsedMs: performance.now() - startedAt,
+          temperature: latest.temperature, acceptanceProbability: probability,
+          objective: observed.objective, metricScores: observed.metric_scores,
+        };
+        const assignments = wasmPlan!.assignments_u32();
+        sendGeometries({ sample, assignments, done });
+        lastProbability = probability;
+        probabilitySum = 0; proposals = 0;
+      };
+      await runAnnealing(wasmPlan, msg.configJson, {
+        shouldStop: () => abortRequested,
+        onProgress: (progress) => {
+          // Batched counters ride the boundary frame too; do not fill the main
+          // thread's message queue on small/fast maps.
+          if (progress.phase === 'tuning' || (progress.phase === 'optimizing' && progress.steps === 0)) {
+            self.postMessage({ type: 'anneal-progress', progress });
+          }
+        },
+        onUpdate: (update) => {
+          latest = update;
+          if (update.averageAcceptance !== null) {
+            probabilitySum += update.averageAcceptance * update.proposals;
+            proposals += update.proposals;
+          }
+          if (update.steps < maxSteps && (update.steps === 0 || performance.now() - lastGeometryMs >= GEOMETRY_UPDATE_INTERVAL_MS)) publish(false);
+        },
+        log,
+        yieldControl: () => new Promise<void>(resolve => setTimeout(resolve, 0)),
+      });
+      observingAnneal = false;
+      abortRequested = false;
+      publish(true);
+      sendStats();
 
     } else if (msg.type === 'assign-units-batch') {
       if (!wasmPlan) throw new Error('Worker not initialized');
@@ -429,6 +453,7 @@ self.onmessage = async (e: MessageEvent) => {
       sendStats();
     }
   } catch (err) {
+    observingAnneal = false;
     self.postMessage({ type: 'error', message: String(err) });
   }
 };

@@ -6,6 +6,7 @@ export const wasmplan_all_part_totals: (a: number, b: number, c: number) => [num
 export const wasmplan_anneal_balance: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
 export const wasmplan_anneal_chunk_from_json: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const wasmplan_anneal_from_json: (a: number, b: number, c: number) => [number, number];
+export const wasmplan_anneal_metrics_from_json: (a: number, b: number, c: number) => [number, number, number];
 export const wasmplan_anneal_tune_temp_from_json: (a: number, b: number, c: number) => [number, number, number];
 export const wasmplan_assign_unit: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const wasmplan_assign_units_batch: (a: number, b: number, c: number, d: any, e: number) => [number, number];
